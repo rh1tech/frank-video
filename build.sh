@@ -1,36 +1,48 @@
 #!/bin/bash
-# Build frank-video for RP2350.
 #
-# Defaults match the design point: BOARD_VARIANT=M2, 504/166/66, USB_HID off
-# (so the USB CDC console works as before).
+# frank-video — an MPEG-1 video player for RP2350
 #
-# Override on the command line, e.g.:
-#     ./build.sh -DBOARD_VARIANT=M2
+# Copyright (c) 2026 Mikhail Matveev <xtreme@rh1.tech>
+# https://github.com/rh1tech/frank-video
 #
-# Optional environment variables:
-#     USB_HID=1   Enable USB HID host (TinyUSB). Disables USB CDC stdio so
-#                 debug output goes to UART instead. Both PS/2 and USB
-#                 keyboards work in this mode. Default 0.
+# Licensed under the GNU General Public License v3.0 or later.
+# See LICENSE for the full license text.
+#
+# Usage: ./build.sh [BOARD] [usb] [-clean] [cmake options...]
+#   BOARD    M1 M2 NA NB FZ FN Z0 OP AF OL PB (default M2)
+#   usb      a development build: the USB CDC console on the native port
+#            ("~BOOT~", "~C help~"), the keyboard on PS/2 or PIO-USB.
+#            Without it the native port is the keyboard's and the gamepads'.
+#   -clean   start the build directory over
+# Output: build/<board>[-usb]/<board>_frank-video_<output>.uf2
+# FRANK_SDK may point at another frank-sdk checkout (default: ./frank-sdk).
 
-set -e
-
-USB_HID=${USB_HID:-0}
-if [ "$USB_HID" = "1" ]; then
-    USB_HID_FLAG=ON
-else
-    USB_HID_FLAG=OFF
+set -euo pipefail
+cd "$(dirname "$0")"
+BOARD=M2; USB=0; CLEAN=0; OPTS=()
+for a in "$@"; do
+    case $a in
+        usb) USB=1 ;;
+        -clean) CLEAN=1 ;;
+        -D*) OPTS+=("$a") ;;
+        -h|--help) sed -n 11,20p "$0"; exit 0 ;;
+        *) BOARD=$(echo "$a" | tr a-z A-Z) ;;
+    esac
+done
+B=build/$(echo "$BOARD" | tr A-Z a-z)
+[ $USB = 1 ] && B=$B-usb && OPTS+=(-DFRANK_CONSOLE=usb)
+[ $CLEAN = 1 ] && rm -rf "$B"
+mkdir -p build
+# The shell may export a stale PICO_SDK_PATH; use it only if it exists.
+[ -d "${PICO_SDK_PATH:-}" ] || PICO_SDK_PATH="$HOME/pico/pico-sdk"
+cmake -S . -B "$B" -G Ninja -DCMAKE_BUILD_TYPE=Release -DFRANK_BOARD="$BOARD" \
+    -DPICO_SDK_PATH="$PICO_SDK_PATH" ${FRANK_SDK:+-DFRANK_SDK_PATH=$FRANK_SDK} ${OPTS[@]+"${OPTS[@]}"} \
+    > "$B.cmake.log" 2>&1 || { tail -20 "$B.cmake.log"; exit 1; }
+grep "frank-video: " "$B.cmake.log" | sed 's/^-- //'
+if ! ninja -C "$B" > "$B.build.log" 2>&1; then
+    grep -E "error|FAILED|undefined|overflow" "$B.build.log" | cut -c1-300 | head -20
+    echo "build failed: $B.build.log" >&2; exit 1
 fi
-
-echo "Building frank-video: USB_HID=${USB_HID_FLAG}"
-
-rm -rf ./build
-mkdir build
-cd build
-cmake -DPICO_PLATFORM=rp2350 \
-      -DBOARD_VARIANT=M2 \
-      -DCPU_SPEED=504 \
-      -DPSRAM_SPEED=166 \
-      -DFLASH_SPEED=66 \
-      -DUSB_HID_ENABLED=$USB_HID_FLAG \
-      "$@" ..
-make -j4
+grep -E "warning:" "$B.build.log" | grep -v "pico-sdk/\|frank-sdk/" || true
+grep -E "^ +(RAM|PSRAM):" "$B.build.log" | sed 's/^ */  /'
+ls -1 "$B"/*.uf2

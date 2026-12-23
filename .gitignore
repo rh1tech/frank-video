@@ -1,5 +1,6 @@
 # Build Directory
 build/
+build-*/
 
 # Binary and Object Files
 *.elf
@@ -53,3 +54,10 @@ Thumbs.db
 
 # Release builds
 release/
+
+# AI-tool files stay local
+.claude/
+CLAUDE.md
+CLAUDE.local.md
+AGENTS.md
+.cursor/

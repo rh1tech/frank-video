@@ -1,285 +1,171 @@
-cmake_minimum_required(VERSION 3.13)
+#
+# frank-video — an MPEG-1 video player for the RP2350, on frank-sdk
+#
+# Copyright (c) 2026 Mikhail Matveev <xtreme@rh1.tech>
+#
+# Licensed under the GNU General Public License v3.0 or later.
+#
+cmake_minimum_required(VERSION 3.19)
 
-# Target board: Pico 2 / RP2350
-set(PICO_BOARD pico2 CACHE STRING "Pico board type")
-
-# Board variant — selects pin layout (see src/board_config.h).
-set(BOARD_VARIANT "M2" CACHE STRING "Board variant: M1 or M2")
-
-# CPU clock target. 504 MHz is the design point for this build.
-set(CPU_SPEED "504" CACHE STRING "CPU clock in MHz: 252, 378, 504")
-
-# PSRAM target frequency (max safe).
-set(PSRAM_SPEED "166" CACHE STRING "PSRAM max frequency in MHz")
-
-# Flash target frequency (max safe).
-set(FLASH_SPEED "66" CACHE STRING "Flash max frequency in MHz")
-
-# Map clock target to voltage rail.
-if(CPU_SPEED GREATER_EQUAL 504)
-    set(CPU_VOLTAGE "VREG_VOLTAGE_1_65")
-elseif(CPU_SPEED GREATER_EQUAL 378)
-    set(CPU_VOLTAGE "VREG_VOLTAGE_1_60")
-else()
-    set(CPU_VOLTAGE "VREG_VOLTAGE_1_50")
+# The board: the frank-sdk boards with HDMI and 8 MB of PSRAM (frank-sdk/boards/*.yaml)
+set(VIDEO_BOARDS M1 M2 NA NB FZ FN Z0 OP TW AF OL PB C2)
+set(FRANK_BOARD "M2" CACHE STRING "Board: ${VIDEO_BOARDS}")
+string(TOUPPER "${FRANK_BOARD}" FRANK_BOARD)
+if(NOT FRANK_BOARD IN_LIST VIDEO_BOARDS)
+    message(FATAL_ERROR "frank-video: FRANK_BOARD must be one of ${VIDEO_BOARDS}")
 endif()
 
-message(STATUS "frank-video: Board=${BOARD_VARIANT} CPU=${CPU_SPEED} MHz "
-        "PSRAM=${PSRAM_SPEED} MHz Flash=${FLASH_SPEED} MHz Voltage=${CPU_VOLTAGE}")
+# frank-sdk: the submodule, or a checkout next to it while both change
+set(FRANK_SDK_PATH "${CMAKE_CURRENT_LIST_DIR}/frank-sdk" CACHE PATH "frank-sdk checkout")
 
-# Inject version.txt as a compile-time string. version.txt is "MAJOR MINOR"
-# (space separated); minor is zero-padded to two digits, e.g. "1 0" -> "1.00",
-# "1 12" -> "1.12". Matches the frank-fodder release versioning.
-file(READ "${CMAKE_CURRENT_LIST_DIR}/version.txt" FRANK_VERSION_RAW)
-string(STRIP "${FRANK_VERSION_RAW}" FRANK_VERSION_RAW)
-string(REGEX REPLACE "[ \t]+" ";" FRANK_VERSION_PARTS "${FRANK_VERSION_RAW}")
-list(GET FRANK_VERSION_PARTS 0 FRANK_VERSION_MAJOR)
-list(GET FRANK_VERSION_PARTS 1 FRANK_VERSION_MINOR)
-if(FRANK_VERSION_MINOR LESS 10)
-    set(FRANK_VERSION "${FRANK_VERSION_MAJOR}.0${FRANK_VERSION_MINOR}")
-else()
-    set(FRANK_VERSION "${FRANK_VERSION_MAJOR}.${FRANK_VERSION_MINOR}")
+# The USB ports. Where the native port is the only USB host it is the
+# keyboard's, mouse's and pads': no console on M1/M2/OP/PB (their UART0 pins
+# are a PS/2 port), the UART on NA/NB/TW/OL. A bench build takes
+# -DFRANK_CONSOLE=usb (the native port is then the console, PS/2 the
+# keyboard). FN, FZ, AF, Z0 have the host on PIO-USB: no console there.
+if(NOT DEFINED FRANK_CONSOLE)
+    if(FRANK_BOARD MATCHES "^(M1|M2|OP|PB|FN|FZ|AF|Z0)$")
+        set(FRANK_CONSOLE none CACHE STRING "Console: usb, uart or none")
+    elseif(FRANK_BOARD MATCHES "^(NA|NB|TW|OL)$")
+        set(FRANK_CONSOLE uart CACHE STRING "Console: usb, uart or none")
+    endif()
+endif()
+if(NOT DEFINED FRANK_USB_HOST AND FRANK_BOARD MATCHES "^(M1|M2|OP|PB|NA|NB|TW|OL)$")
+    if(FRANK_CONSOLE STREQUAL "usb")
+        set(FRANK_USB_HOST none CACHE STRING "USB host: native, pio or none")
+    else()
+        set(FRANK_USB_HOST native CACHE STRING "USB host: native, pio or none")
+    endif()
 endif()
 
-include(pico_sdk_import.cmake)
+# Lines of the player's own (Y, Cb, Cr turned to RGB): the HSTX, or on the
+# boards whose HDMI pins it does not reach the PIO by look-up (lut)
+if(NOT DEFINED FRANK_HDMI_BACKEND AND FRANK_BOARD MATCHES "^(M1|Z0)$")
+    set(FRANK_HDMI_BACKEND lut CACHE STRING "HDMI back-end: hstx or lut")
+endif()
+set(FRANK_HDMI_LUT_DIRECT ON CACHE BOOL "RGB444 lines on the LUT")
 
+include(${FRANK_SDK_PATH}/cmake/board.cmake)
+
+set(FRANK_VIDEO_OUT "hdmi" CACHE STRING "Video output: hdmi")
+if(NOT FRANK_VIDEO_OUT STREQUAL "hdmi" OR FRANK_HDMI_BACKEND MATCHES "^(murm|pio)$")
+    message(FATAL_ERROR "frank-video: the picture is HDMI, on the HSTX or the LUT")
+endif()
+
+# version.txt: "2 0" is 2.00
+file(READ "${CMAKE_CURRENT_LIST_DIR}/version.txt" _v)
+string(REGEX MATCHALL "[0-9]+" _v "${_v}")
+list(GET _v 0 _major)
+list(GET _v 1 _minor)
+math(EXPR _minor "${_minor}")
+if(_minor LESS 10)
+    set(_minor "0${_minor}")
+endif()
+set(FRANK_VERSION "${_major}.${_minor}")
+
+include(${FRANK_SDK_DIR}/pico_sdk_import.cmake)
 project(frank-video C CXX ASM)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
-
 pico_sdk_init()
+add_subdirectory(${FRANK_SDK_PATH} frank-sdk)
 
-# --- USB HID host (optional, swaps native USB from CDC->Host) --------------
-#
-# USB_HID_ENABLED=ON brings up TinyUSB Host on the native USB controller so
-# a USB keyboard works alongside the PS/2 one. The native controller can't
-# be both Host and Device, so CDC stdio is disabled in that build (debug
-# output goes to UART instead). Default OFF keeps the USB serial console.
-option(USB_HID_ENABLED "Enable USB HID host (disables USB CDC stdio)" OFF)
-
-# --- FatFS + SD + PS/2 + (optional) USB HID driver subdirs -----------------
-add_subdirectory(src/fatfs)
-add_subdirectory(drivers/sdcard)
-add_subdirectory(drivers/ps2kbd)
-add_subdirectory(drivers/usbhid)
-
-# --- Video output selection ------------------------------------------------
-#
-# HDMI_HSTX=ON   -> RP2350 native HSTX driver (DMA-fed scanline + HDMI audio
-#                   over Data Islands). Requires GPIO 12-19 for the TMDS
-#                   lanes, so M1 (HDMI base 6) is not supported.
-# default        -> legacy PIO HDMI driver (drivers/HDMI.c) + I2S audio.
-option(HDMI_HSTX "Use RP2350 HSTX HDMI driver with HDMI audio" OFF)
-
-if(HDMI_HSTX AND NOT BOARD_VARIANT STREQUAL "M2")
-    message(FATAL_ERROR
-        "HDMI_HSTX requires BOARD_VARIANT=M2 (HSTX uses GPIO 12-19); "
-        "BOARD_VARIANT=${BOARD_VARIANT} has its HDMI base on a non-HSTX pin set.")
-endif()
-
-if(HDMI_HSTX)
-    # HSTX needs an integer divisor from clk_sys to its 126 MHz pixel domain.
-    # 504 / 4 = 126, 252 / 2 = 126. CMake passes the active CPU clock in
-    # CPU_SPEED so we pick MODE_HSTX_CLK_DIV accordingly.
-    if(CPU_SPEED EQUAL 504)
-        set(HSTX_CLK_DIV 4)
-    elseif(CPU_SPEED EQUAL 378)
-        set(HSTX_CLK_DIV 3)
-    elseif(CPU_SPEED EQUAL 252)
-        set(HSTX_CLK_DIV 2)
-    elseif(CPU_SPEED EQUAL 126)
-        set(HSTX_CLK_DIV 1)
-    else()
-        message(FATAL_ERROR
-            "HDMI_HSTX needs CPU_SPEED such that CPU_SPEED/N == 126 MHz "
-            "(126/252/378/504); got ${CPU_SPEED}.")
-    endif()
-    message(STATUS "HDMI_HSTX: clk_sys=${CPU_SPEED} MHz, MODE_HSTX_CLK_DIV=${HSTX_CLK_DIV}")
-endif()
-
-# Drivers static lib: HDMI (PIO or HSTX) + PSRAM.
-if(HDMI_HSTX)
-    add_library(drivers STATIC
-        drivers/hdmi_hstx/HDMI_hstx.c
-        drivers/hdmi_hstx/HDMI_hstx_audio.c
-        drivers/hdmi_hstx/video_output.c
-        drivers/hdmi_hstx/hstx_packet.c
-        drivers/hdmi_hstx/hstx_data_island_queue.c
-        drivers/psram_init.c
-        drivers/psram_allocator.c
-    )
-    target_include_directories(drivers PUBLIC
-        drivers
-        drivers/hdmi_hstx
-        drivers/i2s    # for i2s_audio.h header (signature compat shim)
-    )
-    # 640x480 @ 60Hz (HDMI VIC=1) is the most compatible mode -- TVs and
-    # capture cards accept it without any quirky-mode handshaking. The
-    # 320x240 framebuffer is line-doubled inside the scanline callback so
-    # each source pixel fills a 2x2 dst block.
-    target_compile_definitions(drivers PUBLIC
-        HDMI_HSTX=1
-        MODE_HSTX_CLK_DIV=${HSTX_CLK_DIV}
-    )
-    # M2 PCB layout has CLK- on GPIO12, CLK+ on GPIO13 etc (N on even, P on
-    # odd). The HSTX driver's default branch maps that exact polarity, so
-    # HSTX_INVERT_DIFFPAIRS stays *unset* -- enabling it would invert every
-    # lane and break the signal. (murmnes' M2 build also leaves it unset.)
-    option(HDMI_HSTX_INVERT_DIFFPAIRS "Swap P/N polarity on every HSTX diff pair" OFF)
-    if(HDMI_HSTX_INVERT_DIFFPAIRS)
-        target_compile_definitions(drivers PUBLIC HSTX_INVERT_DIFFPAIRS=1)
-    endif()
-    target_compile_definitions(drivers PRIVATE
-        BOARD_${BOARD_VARIANT}
-        PSRAM_MAX_FREQ_MHZ=${PSRAM_SPEED}
-    )
-    target_compile_options(drivers PRIVATE -Ofast)
-    target_link_libraries(drivers PUBLIC
-        pico_stdlib pico_multicore
-        hardware_dma hardware_pio hardware_spi hardware_clocks
-        hardware_irq hardware_sync hardware_gpio
-    )
-else()
-    add_library(drivers STATIC
-        drivers/HDMI.c
-        drivers/psram_init.c
-        drivers/psram_allocator.c
-    )
-    target_include_directories(drivers PUBLIC drivers)
-    target_compile_definitions(drivers PRIVATE
-        BOARD_${BOARD_VARIANT}
-        PSRAM_MAX_FREQ_MHZ=${PSRAM_SPEED}
-    )
-    target_compile_options(drivers PRIVATE -Ofast)
-    target_link_libraries(drivers PUBLIC
-        pico_stdlib hardware_dma hardware_pio hardware_spi hardware_clocks
-        hardware_irq hardware_sync
-    )
-endif()
-
-# --- Main executable --------------------------------------------------------
-if(HDMI_HSTX)
-    # HDMI audio path uses HDMI_hstx_audio.c (compiled into drivers); no
-    # I2S source file needed in the executable.
-    add_executable(frank-video
-        src/main.c
-        src/file_browser.c
-        src/player.c
-    )
-else()
-    add_executable(frank-video
-        src/main.c
-        src/file_browser.c
-        src/player.c
-        drivers/i2s/i2s_audio.c
-    )
-
-    # Generate the I2S PIO header against the executable so the
-    # audio_i2s.pio.h include resolves at compile time.
-    pico_generate_pio_header(frank-video
-        ${CMAKE_CURRENT_LIST_DIR}/drivers/i2s/audio_i2s.pio
-    )
-endif()
-
-target_include_directories(frank-video PRIVATE
-    src
-    drivers
-    drivers/i2s
-    drivers/sdcard
-    drivers/ps2kbd
-)
-if(HDMI_HSTX)
-    target_include_directories(frank-video PRIVATE drivers/hdmi_hstx)
-endif()
-
-target_compile_options(frank-video PRIVATE -Ofast)
-
+# IRQ code must stay in SRAM: stop GCC from turning copy loops into calls
+set(FW_SOURCES src/fw/browser.c src/fw/cfg.c src/fw/convert.c src/fw/font6x8.c src/fw/fw_ui.c src/fw/jobs.c src/fw/main.c src/fw/player.c
+    src/fw/sound.c src/fw/ui_hal_pico.c src/fw/vid.c)
+file(GLOB UI_SOURCES CONFIGURE_DEPENDS src/ui/*.c)
+set(MPEG_SOURCES src/mpeg/mpa.c src/mpeg/mpv.c src/mpeg/ps.c)
+add_executable(frank-video ${FW_SOURCES} ${UI_SOURCES} ${MPEG_SOURCES})
+set_source_files_properties(src/fw/vid.c src/fw/convert.c src/fw/jobs.c src/fw/sound.c ${MPEG_SOURCES}
+    PROPERTIES COMPILE_OPTIONS "-O3;-fno-tree-loop-distribute-patterns")
+target_include_directories(frank-video PRIVATE src src/fw src/mpeg src/ui src/ui/fonts
+    ${FRANK_SDK_PATH}/drivers/video/hstx)
+target_compile_options(frank-video PRIVATE -Wall)
 target_compile_definitions(frank-video PRIVATE
-    BOARD_${BOARD_VARIANT}
-    CPU_CLOCK_MHZ=${CPU_SPEED}
-    CPU_VOLTAGE=${CPU_VOLTAGE}
-    PSRAM_MAX_FREQ_MHZ=${PSRAM_SPEED}
-    FLASH_MAX_FREQ_MHZ=${FLASH_SPEED}
     FRANK_VERSION="${FRANK_VERSION}"
+    VIDEO_BOARD="${FRANK_BOARD}"
     PICO_MALLOC_PANIC=0
-)
-
-# Headless profiling: -DAUTOPLAY_FIRST=ON skips the file browser and loops
-# the first .mpg found on the SD card. Useful when iterating on perf without
-# a keyboard plugged in. Pair with -DAUTOPLAY_TARGET=NAME.MPG to pin a
-# specific clip; the matcher is case-insensitive.
-option(AUTOPLAY_FIRST "Skip file browser and auto-play the first MPG" OFF)
-set(AUTOPLAY_TARGET "" CACHE STRING "When AUTOPLAY_FIRST is ON, prefer this filename")
-set(AUTOPLAY_MAX_SECS "0" CACHE STRING "When >0, force the player to stop after N seconds (profiling)")
-if(AUTOPLAY_FIRST)
-    target_compile_definitions(frank-video PRIVATE AUTOPLAY_FIRST=1)
-    if(NOT AUTOPLAY_TARGET STREQUAL "")
-        target_compile_definitions(frank-video PRIVATE AUTOPLAY_TARGET="${AUTOPLAY_TARGET}")
-    endif()
-    if(NOT AUTOPLAY_MAX_SECS STREQUAL "0")
-        target_compile_definitions(frank-video PRIVATE AUTOPLAY_MAX_SECS=${AUTOPLAY_MAX_SECS})
-    endif()
-endif()
-
-set(AUTOPLAY_ALTERNATE "" CACHE STRING "When AUTOPLAY_FIRST is ON, alternate with this filename each loop")
-if(AUTOPLAY_FIRST AND NOT AUTOPLAY_ALTERNATE STREQUAL "")
-    target_compile_definitions(frank-video PRIVATE AUTOPLAY_ALTERNATE="${AUTOPLAY_ALTERNATE}")
-endif()
-
-# Profiling-only: -DNO_AUDIO=ON disables audio decode/output to isolate
-# the video-decode cost from audio synthesis cost.
-option(NO_AUDIO "Disable audio (profiling only)" OFF)
-if(NO_AUDIO)
-    target_compile_definitions(frank-video PRIVATE NO_AUDIO=1)
-endif()
-
-# SD card pin macros based on board variant.
-if(BOARD_VARIANT STREQUAL "M1")
-    target_compile_definitions(frank-video PRIVATE
-        SDCARD_PIN_SPI0_CS=5
-        SDCARD_PIN_SPI0_SCK=2
-        SDCARD_PIN_SPI0_MOSI=3
-        SDCARD_PIN_SPI0_MISO=4
-    )
-elseif(BOARD_VARIANT STREQUAL "M2")
-    target_compile_definitions(frank-video PRIVATE
-        SDCARD_PIN_SPI0_CS=5
-        SDCARD_PIN_SPI0_SCK=6
-        SDCARD_PIN_SPI0_MOSI=7
-        SDCARD_PIN_SPI0_MISO=4
-    )
-endif()
-
-target_link_options(frank-video PRIVATE -Wl,-Map=frank-video.map -Wl,--gc-sections)
-
+    PICO_HEAP_SIZE=0
+    PICO_CORE1_STACK_SIZE=0
+    FRANK_CPU_MHZ=504
+    FRANK_VREG=VREG_VOLTAGE_1_60
+    FRANK_PSRAM_MHZ=66
+    FRANK_FLASH_MHZ=66
+    FRANK_SRAM_SMALL=0          # malloc is the PSRAM's: the SRAM is the pictures'
+    FRANK_AUDIO_RING=1024
+    FRANK_HDMI_AUDIO_RING=1024
+    FRANK_CORE1_STACK=2560      # 752 bytes used at most
+    FRANK_VIDEO_CRT=0
+    FRANK_VIDEO_MAX_W=720
+    FRANK_CONSOLE_LINE=256)
 target_link_libraries(frank-video
-    pico_stdlib
-    pico_multicore
-    hardware_clocks
-    hardware_dma
-    hardware_pio
-    hardware_pwm
-    hardware_irq
-    hardware_interp
-    hardware_exception
-    hardware_watchdog
-    sdcard
-    ps2kbd
-    usbhid
-    fatfs
-    drivers
-)
+    pico_stdlib pico_multicore pico_sync hardware_clocks hardware_dma hardware_pio hardware_irq hardware_vreg
+    hardware_watchdog hardware_xip_cache hardware_flash frank_video frank_audio frank_storage frank_input)
 
-# USB stdio: device-mode CDC by default (4-second wait in main.c). When
-# USB_HID_ENABLED is on, the native USB is owned by TinyUSB Host instead,
-# so route stdio over UART. main.c also skips its USB-wait loop in that
-# build via the same USB_HID_ENABLED define propagated by the usbhid lib.
-if(USB_HID_ENABLED)
-    pico_enable_stdio_usb(frank-video 0)
-    pico_enable_stdio_uart(frank-video 1)
-else()
-    pico_enable_stdio_usb(frank-video 1)
-    pico_enable_stdio_uart(frank-video 0)
+# frank-sdk's linker script with a main stack of 14 KB (of its 32) and, where
+# the HSTX sends the player's own lines, the SDK's line builder and its buffers
+# out of the SRAM: the pictures need it
+function(video_linker_script target)
+    file(READ ${FRANK_SDK_DIR}/ld/memmap_frank.ld _ld)
+    function(_patch from to)
+        string(FIND "${_ld}" "${from}" _at)
+        if(_at LESS 0)
+            message(FATAL_ERROR "frank-video: frank-sdk's ld/memmap_frank.ld no longer has: ${from}")
+        endif()
+        string(REPLACE "${from}" "${to}" _ld "${_ld}")
+        set(_ld "${_ld}" PARENT_SCOPE)
+    endfunction()
+    _patch("LENGTH = 512k - 32k" "LENGTH = 512k - 14k")
+    _patch("ORIGIN = 0x20078000, LENGTH = 32k - 256" "ORIGIN = 0x2007C800, LENGTH = 14k - 256")
+    if(FRANK_HDMI_BACKEND STREQUAL "hstx")
+        _patch("        *(.fini)\n" "        *(.fini)\n        *frank_video.c.o(.time_critical.on_line_built*)\n")
+        _patch("        __psram_bss_start__ = .;\n" "        __psram_bss_start__ = .;\n        *frank_video.c.o(.bss.lines .bss.border_line .bss.black)\n")
+    endif()
+    set(_out ${CMAKE_CURRENT_BINARY_DIR}/${target}_memmap.ld)
+    file(WRITE ${_out} "${_ld}")
+    pico_set_linker_script(${target} ${_out})
+    set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS ${FRANK_SDK_DIR}/ld/memmap_frank.ld)
+endfunction()
+
+# The HSTX driver with 32-bit pixels, 8 bits a channel (convert.h's PX32), for
+# 16-bit ones: a copy in the build folder, as the SDK is used as it is
+function(video_hstx32)
+    get_target_property(_all frank_video INTERFACE_SOURCES)
+    set(_src ${_all})
+    list(FILTER _src INCLUDE REGEX "hstx/psx_video\\.c$")
+    list(LENGTH _src _n)
+    if(NOT _n EQUAL 1)
+        message(FATAL_ERROR "frank-video: where is frank-sdk's psx_video.c? (${_src})")
+    endif()
+    file(READ ${_src} _c)
+    function(_patch from to)
+        string(FIND "${_c}" "${from}" _at)
+        if(_at LESS 0)
+            message(FATAL_ERROR "frank-video: frank-sdk's psx_video.c no longer has: ${from}")
+        endif()
+        string(REPLACE "${from}" "${to}" _c "${_c}")
+        set(_c "${_c}" PARENT_SCOPE)
+    endfunction()
+    _patch("set_dma_size(ch, DMA_SIZE_32);\n        ch->transfer_count = MODE_H_ACTIVE_PIXELS / 2;"
+           "set_dma_size(ch, DMA_SIZE_32);\n        ch->transfer_count = MODE_H_ACTIVE_PIXELS;")
+    _patch("static uint16_t blank_line[" "static uint32_t blank_line[")
+    _patch("next_line.pixels = blank_line;" "next_line.pixels = (const uint16_t *)blank_line;")
+    _patch("4 << HSTX_CTRL_EXPAND_TMDS_L2_NBITS_LSB | PSXV_ROT_R <<" "7 << HSTX_CTRL_EXPAND_TMDS_L2_NBITS_LSB | 16 <<")
+    _patch("4 << HSTX_CTRL_EXPAND_TMDS_L1_NBITS_LSB | PSXV_ROT_G <<" "7 << HSTX_CTRL_EXPAND_TMDS_L1_NBITS_LSB | 8 <<")
+    _patch("4 << HSTX_CTRL_EXPAND_TMDS_L0_NBITS_LSB | PSXV_ROT_B <<" "7 << HSTX_CTRL_EXPAND_TMDS_L0_NBITS_LSB | 0 <<")
+    _patch("2 << HSTX_CTRL_EXPAND_SHIFT_ENC_N_SHIFTS_LSB | 16 <<" "1 << HSTX_CTRL_EXPAND_SHIFT_ENC_N_SHIFTS_LSB | 0 <<")
+    set(_out ${CMAKE_CURRENT_BINARY_DIR}/psx_video.c)
+    file(WRITE ${_out} "${_c}")
+    list(REMOVE_ITEM _all ${_src})
+    set_property(TARGET frank_video PROPERTY INTERFACE_SOURCES ${_all} ${_out})
+endfunction()
+
+frank_firmware(frank-video NAME frank-video_hdmi)
+video_linker_script(frank-video)
+if(FRANK_HDMI_BACKEND STREQUAL "hstx")
+    video_hstx32()
 endif()
+target_link_options(frank-video PRIVATE -Wl,-Map=frank-video.map -Wl,--no-enum-size-warning
+    -Wl,--wrap=frank_reboot_clean)   # cfg.c: a restart asked for is no failed start
 
-pico_add_extra_outputs(frank-video)
+message(STATUS "frank-video: ${FRANK_VERSION} for ${FRANK_BOARD}: console ${FRANK_CONSOLE}, USB host ${FRANK_USB_HOST}")
