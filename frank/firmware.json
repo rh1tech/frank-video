@@ -16,71 +16,51 @@
     "en": {
       "excerpt": "Plays MPEG-1 films from the SD card with stereo sound.",
       "summary": "Plays MPEG-1 films from the SD card with stereo sound.",
-      "history": "MPEG-1 was finalised by ISO/IEC in 1993 and became the format that put video on consumer optical media (Video CD, software DVD-Video stepping stones), web pages and embedded systems. Its decode complexity is small enough to run on modest hardware while still producing watchable picture and stereo audio. Dominic Szablewski's pl_mpeg packages the entire decoder into a single C header. frank-video wraps that decoder in an RP2350 platform layer — HDMI scanout, PSRAM ring buffer, SD streaming, drift-compensated audio — and turns FRANK into a small standalone video player.",
+      "history": "MPEG-1 was finished in 1993 and put films on Video CDs. MP3 music is a part of the same standard. It asks little of a processor, which is why a small board can play it.",
       "highlights": [
-        "pl_mpeg MPEG-1 decoder; 320×240 video line-doubled to HDMI 640×480.",
-        "MPEG-1 Layer-II stereo audio decoded to PCM, output via I2S DAC or HDMI Data Islands (HSTX build).",
-        "Wall-clock-paced decode with frame skipping and audio drift compensation — playback stays in sync over hours.",
-        "8 MB QSPI PSRAM hosts the streaming ring buffer and pl_mpeg decoder state.",
-        "6×6×6 sRGB-correct paletted output with 4×4 Bayer ordered dither.",
-        "File browser with self-contained 5×7 font; PS/2 and USB HID keyboard supported.",
-        "All-I-frame MPEG-1 conversion script (`tools/convert_video.sh`) tuned for the RP2350 decode budget."
+        "Films in MPEG-1; a script in the repository converts yours.",
+        "Sound and picture stay together, even in long films.",
+        "PS/2 or USB keyboard."
       ]
     },
     "ru": {
       "excerpt": "Показывает фильмы MPEG-1 с SD-карты, со стереозвуком.",
       "summary": "Показывает фильмы MPEG-1 с SD-карты, со стереозвуком.",
-      "history": "Стандарт MPEG-1 был завершён ISO/IEC в 1993 году и стал форматом, который вывел видео на потребительские оптические носители (Video CD и далее), в веб-страницы и встроенные системы. Сложность декодирования невелика — формат запускается на скромном оборудовании, при этом картинка и стереозвук остаются приемлемыми. pl_mpeg Доминика Шаблевского — это весь декодер в одном C-заголовке. frank-video обёртывает этот декодер платформенным слоем RP2350 — HDMI-развёртка, кольцевой буфер в PSRAM, потоковая загрузка с SD, компенсация дрейфа звука — и превращает FRANK в компактный автономный видеоплеер.",
+      "history": "MPEG-1 приняли в 1993 году, и благодаря ему появились фильмы на Video CD. Музыка в MP3 — часть того же стандарта. Процессор он почти не нагружает, поэтому с ним справляется и маленькая плата.",
       "highlights": [
-        "Декодер MPEG-1 на основе pl_mpeg; видео 320×240 с line-doubling выводится на HDMI 640×480.",
-        "Стереозвук MPEG-1 Layer-II декодируется в PCM; вывод по I2S DAC или HDMI Data Islands (сборка HSTX).",
-        "Декодирование по реальному времени с пропуском кадров и компенсацией дрейфа звука — синхронизация сохраняется часами.",
-        "8 МБ QSPI PSRAM используются под кольцевой буфер потока и состояние декодера pl_mpeg.",
-        "Палитровый вывод 6×6×6 с корректной sRGB-кривой и 4×4-Bayer-дизерингом.",
-        "Файловый браузер со встроенным шрифтом 5×7; поддержка PS/2- и USB HID-клавиатуры.",
-        "Скрипт конвертации (`tools/convert_video.sh`) в All-I-frame MPEG-1, рассчитанный на бюджет декодирования RP2350."
+        "Фильмы в MPEG-1; свои преобразует скрипт из репозитория.",
+        "Звук не расходится с картинкой даже в длинных фильмах.",
+        "Клавиатура PS/2 или USB."
       ]
     },
     "uk": {
       "excerpt": "Показує фільми MPEG-1 із SD-картки, зі стереозвуком.",
       "summary": "Показує фільми MPEG-1 із SD-картки, зі стереозвуком.",
-      "history": "Стандарт MPEG-1 було завершено ISO/IEC 1993 року, і він став форматом, який вивів відео на споживчі оптичні носії (Video CD і далі), у вебсторінки та вбудовані системи. Складність декодування невелика — формат запускається на скромному обладнанні, при цьому картинка і стереозвук залишаються прийнятними. pl_mpeg Домініка Шаблевського — це весь декодер в одному C-заголовку. frank-video обгортає цей декодер платформним шаром RP2350 — HDMI-розгортка, кільцевий буфер у PSRAM, потокове завантаження з SD, компенсація дрейфу звуку — і перетворює FRANK на компактний автономний відеоплеєр.",
+      "history": "MPEG-1 ухвалили 1993 року, і завдяки йому з’явилися фільми на Video CD. Музика в MP3 — частина того самого стандарту. Процесор він майже не навантажує, тому з ним упорається й маленька плата.",
       "highlights": [
-        "Декодер MPEG-1 на основі pl_mpeg; відео 320×240 з line-doubling виводиться на HDMI 640×480.",
-        "Стереозвук MPEG-1 Layer-II декодується в PCM; виведення по I2S DAC або HDMI Data Islands (збірка HSTX).",
-        "Декодування за реальним часом із пропуском кадрів та компенсацією дрейфу звуку — синхронізація зберігається годинами.",
-        "8 МБ QSPI PSRAM використовуються під кільцевий буфер потоку та стан декодера pl_mpeg.",
-        "Палітрове виведення 6×6×6 з коректною sRGB-кривою та 4×4-Bayer-дизерингом.",
-        "Файловий браузер із вбудованим шрифтом 5×7; підтримка PS/2- та USB HID-клавіатури.",
-        "Скрипт конвертації (`tools/convert_video.sh`) у All-I-frame MPEG-1, розрахований на бюджет декодування RP2350."
+        "Фільми в MPEG-1; свої перетворить скрипт із репозиторію.",
+        "Звук не розходиться із зображенням навіть у довгих фільмах.",
+        "Клавіатура PS/2 або USB."
       ]
     },
     "be": {
       "excerpt": "Паказвае фільмы MPEG-1 з SD-карткі, са стэрэагукам.",
       "summary": "Паказвае фільмы MPEG-1 з SD-карткі, са стэрэагукам.",
-      "history": "Стандарт MPEG-1 быў завершаны ISO/IEC у 1993 годзе, і ён стаў фарматам, які вывеў відэа на спажывецкія аптычныя носьбіты (Video CD і далей), у вэб-старонкі і ўбудаваныя сістэмы. Складанасць дэкадавання невялікая — фармат запускаецца на сціплым абсталяванні, пры гэтым карцінка і стэрэагук застаюцца прымальнымі. pl_mpeg Дамініка Шаблеўскага — гэта ўвесь дэкодэр у адным C-загалоўку. frank-video абгортвае гэты дэкодэр платформавым слоем RP2350 — HDMI-разгортка, кольцавы буфер у PSRAM, патокавая загрузка з SD, кампенсацыя дрэйфу гуку — і ператварае FRANK у кампактны аўтаномны відэаплэер.",
+      "history": "MPEG-1 прынялі ў 1993 годзе, і дзякуючы яму з’явіліся фільмы на Video CD. Музыка ў MP3 — частка таго ж стандарту. Працэсар ён амаль не нагружае, таму з ім спраўляецца і маленькая плата.",
       "highlights": [
-        "Дэкодэр MPEG-1 на аснове pl_mpeg; відэа 320×240 з line-doubling выводзіцца на HDMI 640×480.",
-        "Стэрэагук MPEG-1 Layer-II дэкадуецца ў PCM; вывад па I2S DAC або HDMI Data Islands (зборка HSTX).",
-        "Дэкадаванне па рэальным часе з пропускам кадраў і кампенсацыяй дрэйфу гуку — сінхранізацыя захоўваецца гадзінамі.",
-        "8 МБ QSPI PSRAM выкарыстоўваюцца пад кольцавы буфер патоку і стан дэкодэра pl_mpeg.",
-        "Палітравы вывад 6×6×6 з карэктнай sRGB-крывой і 4×4-Bayer-дызерынгам.",
-        "Файлавы браўзер з убудаваным шрыфтом 5×7; падтрымка PS/2- і USB HID-клавіятуры.",
-        "Скрыпт канвертацыі (`tools/convert_video.sh`) у All-I-frame MPEG-1, разлічаны на бюджэт дэкадавання RP2350."
+        "Фільмы ў MPEG-1; свае ператворыць скрыпт з рэпазіторыя.",
+        "Гук не разыходзіцца з выявай нават у доўгіх фільмах.",
+        "Клавіятура PS/2 або USB."
       ]
     },
     "de": {
       "excerpt": "Spielt MPEG-1-Filme von der SD-Karte, mit Stereoton.",
       "summary": "Spielt MPEG-1-Filme von der SD-Karte, mit Stereoton.",
-      "history": "MPEG-1 wurde 1993 von ISO/IEC finalisiert und wurde zum Format, das Video auf optische Verbrauchermedien (Video CD und Vorläufer von Software-DVDs), Webseiten und in eingebettete Systeme brachte. Der Dekoder ist klein genug, um auf bescheidener Hardware zu laufen und dabei ein ansehbares Bild und Stereo-Audio zu liefern. Dominic Szablewskis pl_mpeg packt den gesamten Dekoder in einen einzigen C-Header. frank-video umhüllt diesen Dekoder mit einer RP2350-Plattformschicht — HDMI-Scanout, PSRAM-Ringpuffer, SD-Streaming, drift-kompensiertes Audio — und macht FRANK zu einem kleinen, eigenständigen Videoplayer.",
+      "history": "MPEG-1 war 1993 fertig und brachte Filme auf Video-CDs. Auch MP3 gehört zu diesem Standard. Er verlangt wenig vom Prozessor, deshalb schafft ihn auch eine kleine Platine.",
       "highlights": [
-        "pl_mpeg-MPEG-1-Dekoder; 320×240-Video per Line-Doubling auf HDMI 640×480.",
-        "MPEG-1-Layer-II-Stereoaudio nach PCM dekodiert, Ausgabe über I2S-DAC oder HDMI-Data-Islands (HSTX-Build).",
-        "Wanduhr-getaktetes Dekodieren mit Frame-Skipping und Audio-Drift-Kompensation — über Stunden synchron.",
-        "8 MB QSPI-PSRAM beherbergen den Streaming-Ringpuffer und den pl_mpeg-Dekoder-Zustand.",
-        "6×6×6-sRGB-korrekte palettierte Ausgabe mit 4×4-Bayer-Dithering.",
-        "Datei-Browser mit eingebauter 5×7-Schrift; PS/2- und USB-HID-Tastatur unterstützt.",
-        "All-I-Frame-MPEG-1-Konvertierungsskript (`tools/convert_video.sh`), abgestimmt auf das Echtzeit-Dekoder-Budget des RP2350."
+        "Filme in MPEG-1; ein Skript im Repository wandelt deine um.",
+        "Ton und Bild bleiben auch in langen Filmen zusammen.",
+        "Tastatur über PS/2 oder USB."
       ]
     }
   },
