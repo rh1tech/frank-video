@@ -9,11 +9,14 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "vid.h"
+
 typedef struct {
     int psram_mhz, flash_mhz;           /* at most: 66 (safe) .. the board's */
     int size;                           /* VID_FIT, VID_FILL, VID_EXACT (vid.h) */
     int auto_mode;                      /* Video CD sizes in 720x576 / 720x480 */
     int smooth;                         /* twice as large: the pixels between worked out */
+    vid_look_t look;                    /* the effect (vid.h) */
     int brightness, contrast, colour;   /* 0..20, 10: as recorded */
     int audio;                          /* AUDIO_* */
     int volume;                         /* 0..10 */

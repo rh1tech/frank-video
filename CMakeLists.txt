@@ -72,11 +72,11 @@ add_subdirectory(${FRANK_SDK_PATH} frank-sdk)
 
 # IRQ code must stay in SRAM: stop GCC from turning copy loops into calls
 set(FW_SOURCES src/fw/browser.c src/fw/cfg.c src/fw/convert.c src/fw/font6x8.c src/fw/fw_ui.c src/fw/jobs.c src/fw/main.c src/fw/player.c
-    src/fw/sound.c src/fw/ui_hal_pico.c src/fw/vid.c)
+    src/fw/sound.c src/fw/ui_hal_pico.c src/fw/vhs.c src/fw/vid.c)
 file(GLOB UI_SOURCES CONFIGURE_DEPENDS src/ui/*.c)
 set(MPEG_SOURCES src/mpeg/mpa.c src/mpeg/mpv.c src/mpeg/ps.c)
 add_executable(frank-video ${FW_SOURCES} ${UI_SOURCES} ${MPEG_SOURCES})
-set_source_files_properties(src/fw/vid.c src/fw/convert.c src/fw/jobs.c src/fw/sound.c ${MPEG_SOURCES}
+set_source_files_properties(src/fw/vid.c src/fw/vhs.c src/fw/convert.c src/fw/jobs.c src/fw/sound.c ${MPEG_SOURCES}
     PROPERTIES COMPILE_OPTIONS "-O3;-fno-tree-loop-distribute-patterns")
 target_include_directories(frank-video PRIVATE src src/fw src/mpeg src/ui src/ui/fonts
     ${FRANK_SDK_PATH}/drivers/video/hstx)

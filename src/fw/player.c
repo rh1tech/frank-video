@@ -250,6 +250,7 @@ void player_view(void) {
     if (!seq.ready) return;
     const vid_view_t w = {.w = fr.half ? seq.width / 2 : seq.width, .h = fr.half ? seq.height / 2 : seq.height,
                           .sar_1000 = mv.sar_1000, .size = cfg.size, .auto_mode = cfg.auto_mode};
+    vid_look(&cfg.look);
     vid_colours(cfg.brightness - 10, cfg.contrast, cfg.colour);
     vid_smooth(cfg.smooth);
     vid_view(&w);

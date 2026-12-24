@@ -63,6 +63,13 @@ It makes the picture as large as the player shows in full: 640x360 for 16:9, 640
 
 Put them on the SD card (FAT32 or exFAT), in `/video` or anywhere else.
 
+## Effects
+
+In the settings (F12), on the boards with HSTX (all but M1 and Z0):
+
+- **Scanlines**, and **scanlines + grille**: the dark lines and the coloured columns of an old television, as dark as you like
+- **VHS tape**: smeared and faded colours, noise, lines that wobble, tracking errors, dropouts, each from 0 to 10
+
 ## Controls
 
 | | Keyboard | Gamepad |

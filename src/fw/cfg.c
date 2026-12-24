@@ -45,6 +45,7 @@ static bool guard_armed;
 static const char *const audio_names[AUDIO_COUNT] = {"auto", "hdmi", "speaker", "headphones", "hat"};
 
 static const char *const size_names[3] = {"fit", "fill", "exact"};
+static const char *const effect_names[VID_EFFECTS] = {"off", "scanlines", "grille", "vhs"};
 static const char *const after_names[3] = {"stop", "next", "repeat"};
 
 /* the settings: their names in the ini, their limits, their defaults; those
@@ -55,6 +56,14 @@ static const struct { const char *name; int *var; int lo, hi, def; const char *c
     {"size", &cfg.size, 0, 2, 0, size_names},
     {"auto_mode", &cfg.auto_mode, 0, 1, 1},
     {"smooth", &cfg.smooth, 0, 1, 1},
+    {"effect", &cfg.look.effect, 0, VID_EFFECTS - 1, VID_PLAIN, effect_names},
+    {"scanlines", &cfg.look.scanlines, 0, 10, 5},
+    {"vhs_smear", &cfg.look.vhs.smear, 0, 10, 5},
+    {"vhs_fade", &cfg.look.vhs.fade, 0, 10, 3},
+    {"vhs_noise", &cfg.look.vhs.noise, 0, 10, 4},
+    {"vhs_wobble", &cfg.look.vhs.wobble, 0, 10, 4},
+    {"vhs_tracking", &cfg.look.vhs.tracking, 0, 10, 4},
+    {"vhs_dropouts", &cfg.look.vhs.dropouts, 0, 10, 3},
     {"brightness", &cfg.brightness, 0, 20, 10},
     {"contrast", &cfg.contrast, 0, 20, 10},
     {"colour", &cfg.colour, 0, 20, 10},

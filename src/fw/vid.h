@@ -14,6 +14,7 @@
 #include <stdint.h>
 
 #include "mpv.h"
+#include "vhs.h"
 
 /* The pictures' memory: three of 320x240, one of 640x360 (368 rows), or the
  * menus' screen */
@@ -45,6 +46,14 @@ typedef struct {
 enum { VID_FIT, VID_FILL, VID_EXACT };
 void vid_view(const vid_view_t *v);
 void vid_colours(int brightness, int contrast, int colour);
+/* An old set's or a tape's look (HSTX only); from the next vid_colours and vid_view */
+enum { VID_PLAIN, VID_SCANLINES, VID_GRILLE, VID_VHS, VID_EFFECTS };
+typedef struct {
+    int effect;
+    int scanlines;                      /* how dark they are, 0..10 */
+    vhs_look_t vhs;
+} vid_look_t;
+void vid_look(const vid_look_t *l);
 void vid_smooth(bool on);               /* twice as large: with the pixels between worked out (HSTX) */
 const char *vid_view_text(void);
 

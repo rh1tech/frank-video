@@ -20,6 +20,8 @@
 #include "pico/stdlib.h"
 #define VID_HSTX (FRANK_VIDEO_HDMI_BACKEND_HSTX && !FRANK_VIDEO_HDMI_LUT)
 #if VID_HSTX
+#include "hardware/structs/bus_ctrl.h"
+#include "hardware/structs/m33.h"
 #include "psx_video.h"
 #endif
 
@@ -52,14 +54,22 @@ typedef struct {
     int x, y, w, h;         /* on the screen */
     int sx, sy, sw, sh;     /* of the picture */
     uint32_t ystep;         /* SCALE_ANY: picture rows a screen line, 16.16 */
+    bool steps;             /* SCALE_ANY: xmap has conv32_steps' */
+    int effect;
     int out_w, out_h;       /* the mode's */
 } view_t;
 static view_t view, view_next;
 static volatile bool view_new;
-static uint16_t xmap[MAX_W], xmap_next[MAX_W];
-static px_t slots[4][MAX_W] __attribute__((aligned(4)));
-static px_t rowbuf[MAX_W] __attribute__((aligned(4)));     /* SCALE_ANY: the row before it is stretched */
+static uint16_t xmaps[2][MAX_W], *volatile xmap = xmaps[0], *xmap_next = xmaps[1];     /* (xmap_next: core 0's, but while view_new) */
+static uint32_t slots_old;              /* those with another view's edges, a bit each */
+#if VID_HSTX
+#define SLOT_W (MAX_W + 16)     /* a tape's rows may end late */
+#else
+#define SLOT_W MAX_W
 static px_t black_line[MAX_W] __attribute__((aligned(4)));
+static px_t rowbuf[MAX_W] __attribute__((aligned(4)));     /* SCALE_ANY: the row before it is stretched */
+#endif
+static px_t slots[4][SLOT_W] __attribute__((aligned(4)));
 
 static px_t pal[256], pal_next[256];
 static volatile bool pal_new;
@@ -140,17 +150,26 @@ bool HOT(vid_row_free)(uint32_t seq, int row) {
     return last_refresh == seq && beam_row > row;
 }
 
+#if VID_HSTX
+static void colours_reset(void);
+static void colours_for(int r);
+#endif
 static void HOT(on_vsync)(void) {
     vid_vsyncs++;
+#if VID_HSTX
+    if (view.effect == VID_VHS) vhs_frame();
+#endif
     if (pal_new) {
         for (int i = 0; i < 256; i++) ((volatile px_t *)pal)[i] = pal_next[i];
         pal_new = false;
     }
+    bool had_view = true;
     if (view_new) {
         view = view_next;
-        for (int i = 0; i < MAX_W; i++) ((volatile uint16_t *)xmap)[i] = xmap_next[i];
-        for (int k = 0; k < 4; k++)
-            for (int i = 0; i < MAX_W; i++) ((volatile px_t *)slots[k])[i] = 0;
+        uint16_t *const m = xmap;
+        xmap = xmap_next, xmap_next = m;
+        slots_old = 15;
+        had_view = false;
         view_new = false;
     }
     if (flush_req) {
@@ -175,6 +194,13 @@ static void HOT(on_vsync)(void) {
     last_refresh = 0;
     if (q_tail != q_head && vid_clock_runs && q[q_tail % QN].due <= now + (int64_t)(refresh_us + refresh_us / 2)) last_refresh = on_screen;
     beam_row = 0;
+#if VID_HSTX
+    colours_reset();
+    /* the first row's colours now: they are half a line's work */
+    if (have_frame && !menus && !blank && had_view) colours_for(view.sy);
+#else
+    (void)had_view;
+#endif
 }
 
 /* ---- a line ---- */
@@ -193,34 +219,112 @@ static void HOT(text_line)(uint32_t row, px_t *out, int right, int z) {
     }
 }
 static uint32_t slot;
-static px_t *HOT(next_slot)(void) { return slots[slot = (slot + 1) & 3]; }
+static px_t *HOT(next_slot)(void) {
+    slot = (slot + 1) & 3;
+    px_t *const d = slots[slot];
+    if (slots_old >> slot & 1) {
+        slots_old &= ~(1u << slot);
+        clear(d, view.x), clear(d + view.x + view.w, SLOT_W - view.x - view.w);
+    }
+    return d;
+}
 
-/* a picture row, at its place in `out` */
-static void HOT(row_to)(int r, px_t *out) {
+/* The colours of a row (convert.h), and of the next ones that have others:
+ * those are worked out ahead, so that no line has all of the work. */
+static conv32_c_t colours[2][MAX_W / 2 + 4];
+static int colours_of[2], colours_done[2];  /* the chroma rows there, and how much of each */
+static int now_in;                          /* which has the row being made */
+static uint32_t tape_state[2];
+static int tape_sharp = 256;
+static uint32_t noise[2 * VHS_NOISE];
+static void HOT(colours_reset)(void) { colours_of[0] = colours_of[1] = -1; }
+static int HOT(colours_n)(void) { return view.effect == VID_VHS ? view.sw >> 2 : view.sw >> 1; }
+/* chroma row c in place k, up to `to` */
+static void HOT(colours_make)(int k, int c, int to) {
+    if (colours_of[k] != c) colours_of[k] = c, colours_done[k] = 0;
+    const int from = colours_done[k];
+    if (from >= to) return;
+    const uint8_t *cb = shown_f.cb + c * (shown_stride >> 1) + (view.sx >> 1), *cr = shown_f.cr + c * (shown_stride >> 1) + (view.sx >> 1);
+    if (view.effect == VID_VHS) conv32_colours_tape(cb + 2 * from, cr + 2 * from, to - from, colours[k] + from, tape_sharp, tape_state, !from);
+    /* (a stretched picture with the grille: no time for all of them) */
+    else if (view.effect == VID_GRILLE && view.scale == SCALE_ANY) conv32_colours_coarse(cb + from, cr + from, to - from, colours[k] + from);
+    else conv32_colours(cb + from, cr + from, to - from, colours[k] + from);
+    colours_done[k] = to;
+}
+static void HOT(colours_for)(int r) {
+    const int c = r >> 1;
+    if (colours_of[now_in] != c) now_in ^= 1;
+    colours_make(now_in, c, colours_n());
+}
+static void HOT(colours_ahead)(int c, bool all) {
+    if (2 * c >= view.sy + view.sh) return;
+    const int k = now_in ^ 1, n = colours_n();
+    colours_make(k, c, all || (colours_of[k] == c && colours_done[k]) ? n : (n >> 2) << 1);
+}
+
+/* a picture row, at its place in `out`; dark: a scanline */
+static void HOT(row_to)(int r, px_t *out, bool dark) {
     const view_t *v = &view;
-    const int st = shown_stride, c = (r >> 1) * (st >> 1) + (v->sx >> 1);
-    const uint8_t *y = shown_f.y + r * st + v->sx, *cb = shown_f.cb + c, *cr = shown_f.cr + c;
-    if (v->scale == SCALE_2) conv32_row2(y, cb, cr, v->sw, out + v->x, smooth);
-    else if (v->scale == SCALE_1) conv32_row(y, cb, cr, v->sw, out + v->x);
-    else {
-        conv32_row(y, cb, cr, v->sw, rowbuf);
-        px_t *d = out + v->x;
+    const uint8_t *y = shown_f.y + r * shown_stride + v->sx;
+    px_t *const o = out + v->x;
+    const bool grille = v->effect == VID_GRILLE && !dark;       /* (as frank-nes: the lit lines have it) */
+    colours_for(r);
+    if (v->scale == SCALE_1) {
+        if (grille) conv32_row_grille(y, colours[now_in], v->sw, o);
+        else conv32_row(y, colours[now_in], v->sw, o, dark);
+        return;
+    }
+    if (v->scale == SCALE_2) conv32_row2(y, colours[now_in], v->sw, o, smooth || v->effect, dark);
+    else if (v->steps) {
+        conv32_row_any(y, colours[now_in], v->sw, xmap, o, dark);
+        o[v->w] = 0;
+    } else {
+        /* more than twice as wide: at the end of its place, then stretched from
+         * the left (what is read is never behind what is written) */
+        const px_t *const rowbuf = o + v->w - v->sw;
+        conv32_row(y, colours[now_in], v->sw, o + v->w - v->sw, dark);
+        px_t *d = o;
         const uint16_t *m = xmap;
         for (int i = 0; i < v->w; i += 4, m += 4, d += 4) {
             const px_t a = rowbuf[m[0]], b = rowbuf[m[1]], e = rowbuf[m[2]], f = rowbuf[m[3]];
             d[0] = a, d[1] = b, d[2] = e, d[3] = f;
         }
     }
+    if (grille) conv32_grille(o, v->w);
+}
+/* the same from a tape; at: the line of the picture on the screen */
+static void HOT(row_vhs)(int r, int at, px_t *out) {
+    const view_t *v = &view;
+    const uint8_t *y = shown_f.y + r * shown_stride + v->sx;
+    vhs_row_t k;
+    vhs_row(at, v->w, v->h, &k);
+    px_t *const o = out + v->x, *const stop = o + v->w;
+    if (v->scale == SCALE_ANY && !v->steps) {
+        row_to(r, out, false);
+        return;
+    }
+    colours_for(r);
+    clear(o, k.right);
+    px_t *e;
+    if (v->scale == SCALE_2) e = conv32_tape2(y, colours[now_in], (v->sw - (k.right + 1) / 2) & ~3, k.noise, o + k.right);
+    else if (v->scale == SCALE_1) e = conv32_tape(y, colours[now_in], (v->sw - k.right) & ~3, k.noise, o + k.right);
+    else e = conv32_tape_any(y, colours[now_in], (v->sw - k.right) & ~3, k.noise, xmap, o + k.right);
+    if (e < stop) clear(e, (int)(stop - e));
+    if (k.drop_w) vhs_drop(&k, o);
+}
+static int HOT(row_at)(int at) {
+    const view_t *v = &view;
+    return v->sy + (v->scale == SCALE_2 ? at >> 1 : v->scale == SCALE_1 ? at : (int)((uint32_t)at * v->ystep >> 16));
 }
 
-/* the pixels of screen line L */
+/* the pixels of screen line L; NULL: black */
 static const px_t *HOT(line_of)(uint32_t L) {
     static int built = -1;                  /* the picture row in *row */
     static const px_t *row, *below;
     const view_t *v = &view;
     if (menus) {
         const int y = (int)L - (v->out_h - 480) / 2;
-        if (blank || (unsigned)y >= 480) return black_line;
+        if (blank || (unsigned)y >= 480) return NULL;
         px_t *const line = next_slot(), *d = line + (v->out_w - 640) / 2;
         const uint32_t *s = (const uint32_t *)(vid_arena + y * 640);
         for (int i = 0; i < 160; i++, d += 4) {
@@ -231,10 +335,10 @@ static const px_t *HOT(line_of)(uint32_t L) {
         return line;
     }
     if (L == 0) built = -1;
-    if (blank || !have_frame) return black_line;
+    if (blank || !have_frame) return NULL;
     const int at = (int)L - v->y;
     const bool in = (unsigned)at < (unsigned)v->h;
-    const int r = v->sy + (v->scale == SCALE_2 ? at >> 1 : v->scale == SCALE_1 ? at : (int)((uint32_t)at * v->ystep >> 16));
+    const int r = row_at(at);
     if (bar_on) {
         const int b = (int)L - (v->out_h - VID_BAR_H - 16);
         if ((unsigned)b < VID_BAR_H) {
@@ -245,20 +349,37 @@ static const px_t *HOT(line_of)(uint32_t L) {
             for (int i = 0; i < 320; i++, d += 2) d[0] = bar_pal[s[i] >> 4], d[1] = bar_pal[s[i] & 15];
             if (at >= 0) beam_row = in ? r + 1 : 1 << 16;
             built = -1;
+            if (in) colours_for(r);                 /* for the line after the bar */
             return line;
         }
     }
     if (!in) {
         if (at >= v->h) beam_row = 1 << 16;
-        return black_line;
+        else colours_for(v->sy);                    /* (made already, but for a new view) */
+        return NULL;
     }
     const px_t *line;
-    if (v->scale == SCALE_2 && smooth) {
+    if (v->effect == VID_SCANLINES || v->effect == VID_GRILLE) {
+        /* every line is made, each second one dark */
+        px_t *const d = next_slot();
+        row_to(r, d, L & 1);
+        line = d;
+        built = -1;
+        beam_row = v->scale == SCALE_1 ? r + 1 : r;     /* (the next line may read it again) */
+    } else if (v->effect == VID_VHS) {
+        if (r != built) {
+            px_t *const d = next_slot();
+            row_vhs(r, at, d);
+            row = below = d, built = r;
+            beam_row = r + 1;
+        }
+        line = row;
+    } else if (v->scale == SCALE_2 && smooth) {
         /* each line has one of two jobs, as neither time is there for both: an
          * even one makes the row after its own, an odd one the mean of the two */
         if (r != built) {                   /* the first */
             px_t *const d = next_slot();
-            row_to(r, d);
+            row_to(r, d, false);
             row = below = d, built = r;
             beam_row = r + 1;
         } else if (at & 1 && below != row) {
@@ -270,7 +391,7 @@ static const px_t *HOT(line_of)(uint32_t L) {
         } else if (r + 1 < v->sy + v->sh) {
             line = row;
             px_t *const d = next_slot();
-            row_to(r + 1, d);
+            row_to(r + 1, d, false);
             below = d;
             beam_row = r + 2;
             if (at & 1) row = below, built = r + 1;
@@ -281,18 +402,27 @@ static const px_t *HOT(line_of)(uint32_t L) {
     } else {
         if (r != built) {
             px_t *const d = next_slot();
-            row_to(r, d);
+            row_to(r, d, false);
             row = below = d, built = r;
             beam_row = r + 1;               /* read, down to this one */
         }
         line = row;
     }
+    /* the grille is on the lit lines: the dark ones have the time */
+    const bool grille = v->effect == VID_GRILLE;
+    if (v->scale != SCALE_2 && (!grille || L & 1)) colours_ahead((r >> 1) + 1, grille);
     if (text_on && L - 16 < 16) {
-        /* (on its own copy of the line: the row is averaged with the next one) */
-        px_t *const with = next_slot();
-        for (int i = 0; i < v->out_w; i += 4) with[i] = line[i], with[i + 1] = line[i + 1], with[i + 2] = line[i + 2], with[i + 3] = line[i + 3];
-        text_line((L - 16) >> 1, with, v->out_w - 16, 2);
-        line = with;
+        if (v->scale == SCALE_2 && !v->effect) {
+            /* on its own copy of the line: the row is averaged with the next one */
+            px_t *const with = next_slot();
+            for (int i = 0; i < v->out_w; i += 4) with[i] = line[i], with[i + 1] = line[i + 1], with[i + 2] = line[i + 2], with[i + 3] = line[i + 3];
+            line = with;
+        } else {
+            /* (no time for a copy here) on the row, which is not used again then */
+            built = -1;
+            if (beam_row > r) beam_row = r;
+        }
+        text_line((L - 16) >> 1, (px_t *)line, v->out_w - 16, 2);
     }
     return line;
 }
@@ -383,8 +513,15 @@ static const uint16_t *HOT(line_of)(uint32_t L, bool *two) {
 #endif
 
 #if VID_HSTX
+/* how long the lines take (the console's "lines") */
+static volatile uint32_t line_most, line_most_at, line_sum, line_n;
 static void HOT(on_line)(uint32_t L, psxv_line_t *ln) {
-    ln->pixels = (const uint16_t *)line_of(L);
+    const uint32_t t0 = m33_hw->dwt_cyccnt;
+    const px_t *const px = line_of(L);
+    if (px) ln->pixels = (const uint16_t *)px;      /* (it comes with a black line) */
+    const uint32_t dt = m33_hw->dwt_cyccnt - t0;
+    if (dt > line_most) line_most = dt, line_most_at = L;
+    line_sum += dt >> 4, line_n++;
     ln->mode = PSXV_LINE_NATIVE;            /* (32-bit pixels: CMakeLists.txt, video_hstx32) */
 }
 #else
@@ -421,9 +558,19 @@ void vid_bar_palette(const uint32_t rgb[16]) {
 #endif
 }
 void vid_bar_show(bool on) { bar_on = on; }
+static vid_look_t look;
+void vid_look(const vid_look_t *l) { look = *l; }
 void vid_colours(int brightness, int contrast, int colour) {
 #if VID_HSTX
-    conv32_init(brightness, contrast, colour);
+    const bool crt = look.effect == VID_SCANLINES || look.effect == VID_GRILLE, tape = look.effect == VID_VHS;
+    /* scanlines: the lit ones a little brighter, so that the picture is about
+     * as bright; a tape: its colours a little weaker */
+    conv32_init(brightness, contrast, tape ? colour - colour * look.vhs.fade / 14 : colour, crt ? 256 + look.scanlines * 5 : 256,
+                tape ? vhs_lift(&look.vhs) : 0, 256 - look.scanlines * 18);
+    if (tape) {
+        tape_sharp = vhs_sharp(&look.vhs);
+        vhs_init(noise, &look.vhs);
+    }
 #else
     conv_init(BITS, brightness, contrast, colour);
 #endif
@@ -533,10 +680,15 @@ void vid_view(const vid_view_t *in) {
         v.w = (int)dw & ~3, v.h = (int)dh & ~1;
         v.x = ((v.out_w - v.w) / 2) & ~1;
         v.ystep = (uint32_t)(((uint64_t)v.sh << 16) / (uint32_t)v.h);
+#if VID_HSTX
+        v.steps = conv32_steps(xmap_next, v.sw, v.w);
+        if (!v.steps)
+#endif
         for (int i = 0; i < MAX_W; i++) xmap_next[i] = (uint16_t)(i < v.w ? (i * 2 + 1) * v.sw / (v.w * 2) : 0);
     }
     v.sx = ((w - v.sw) / 2) & ~1, v.sy = ((h - v.sh) / 2) & ~1;
     v.y = (v.out_h - v.h) / 2;
+    v.effect = look.effect;
     take_view(&v);
     snprintf(view_words, sizeof view_words, "%d\xC3\x97%d on %d\xC3\x97%d", v.w, v.h, v.out_w, v.out_h);
 }
@@ -588,8 +740,35 @@ static void pump_start(void) {
 }
 #endif
 
+#if VID_HSTX
+/* "lines": how long the picture's lines took since the last look, and the
+ * part of core 1 the whole output takes */
+static void cmd_lines(const char *a) {
+    (void)a;
+    extern volatile uint32_t psxv_irq_us, psxv_late, psxv_resyncs;
+    static uint32_t was_us, was_t, was_late;
+    const uint32_t now = time_us_32(), us = psxv_irq_us, late = psxv_late, mhz = clock_get_hz(clk_sys) / 1000000, n = line_n;
+    printf("lines: %lu.%lu us at most (line %lu), %lu.%lu on average; the output takes %lu%% of core 1; %lu late, %lu resyncs in all; effect %d, %s\n",
+           (unsigned long)(line_most / mhz), (unsigned long)(line_most * 10 / mhz % 10), (unsigned long)line_most_at,
+           (unsigned long)(n ? line_sum / n * 16 / mhz : 0), (unsigned long)(n ? line_sum / n * 160 / mhz % 10 : 0),
+           (unsigned long)((uint64_t)(us - was_us) * 100 / (now - was_t)), (unsigned long)(late - was_late),
+           (unsigned long)psxv_resyncs, view.effect, view_words);
+    was_us = us, was_t = now, was_late = late;
+    line_most = line_sum = line_n = 0;
+}
+#endif
+
 static void HOT(core1_main)(void) {
+#if VID_HSTX
+    m33_hw->demcr |= M33_DEMCR_TRCENA_BITS;
+    m33_hw->dwt_ctrl |= M33_DWT_CTRL_CYCCNTENA_BITS;
+#endif
     frank_video_start();
+#if VID_HSTX
+    /* a line has its time, the decoder on the other core has not: this core
+     * first where both want the same bank */
+    hw_set_bits(&bus_ctrl_hw->priority, BUSCTRL_BUS_PRIORITY_PROC1_BITS);
+#endif
 #if FRANK_VIDEO_HDMI_LUT
     pump_start();
 #endif
@@ -611,6 +790,9 @@ void vid_init(void) {
 #endif
     view = (view_t){.out_w = 640, .out_h = 480};
     menus = true;
+#if VID_HSTX
+    frank_console_add("lines", cmd_lines, "how long the picture's lines take to make");
+#endif
     frank_launch_core1(core1_main);
     vid_wait_vsync();
 }

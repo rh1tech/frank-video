@@ -40,12 +40,18 @@ void fw_poll(void) {
 /* ---- the console ---- */
 
 static char wanted[600];
+static bool playing_now;
 static void c_play(const char *a) { snprintf(wanted, sizeof wanted, "%s", a), player_flat_out = false; }
 static void c_flat(const char *a) { c_play(a), player_flat_out = true; }
 static void c_stats(const char *a) { (void)a, player_stats(); }
 static void c_seek(const char *a) {
     int s = 0;
     if (sscanf(a, "%d", &s) == 1) player_seek(s * 1000000ll);
+}
+static void c_fx(const char *a) {
+    int e;
+    if (sscanf(a, "%d", &e) == 1 && e >= 0 && e < VID_EFFECTS) cfg.look.effect = e;
+    if (playing_now) player_view();
 }
 bool fw_wanted(char *path, size_t n) {
     if (!wanted[0]) return false;
@@ -97,6 +103,9 @@ static bool psram_ok(int i) { return mem_mhz[i] <= cfg_psram_top() || !i; }
 static bool flash_ok(int i) { return mem_mhz[i] <= cfg_flash_top() || !i; }
 
 static const char *const size_opts[] = {"Whole", "Fill the screen", "Exact pixels"};
+#if !FRANK_VIDEO_HDMI_LUT
+static const char *const effect_opts[] = {"Off", "Scanlines", "Scanlines + grille", "VHS tape"};
+#endif
 static const char *const audio_opts[] = {"Board", "HDMI", "Speaker", "Headphones", "HAT"};
 static const char *const after_opts[] = {"Stop", "Next film", "Again"};
 static const char *const mem_opts[] = {"66 MHz", "84 MHz", "100 MHz", "126 MHz", "168 MHz"};
@@ -115,6 +124,22 @@ static const si_item_t picture[] = {
     {"Colour", SI_INT, 0, 20, .var = &cfg.colour, .help = "10: as recorded; 0: black and white."},
     {"FPS counter", SI_BOOL, .var = &cfg.show_fps, .help = "Pictures shown a second, top right."},
 };
+#if !FRANK_VIDEO_HDMI_LUT
+static bool on_crt(void) { return cfg.look.effect == VID_SCANLINES || cfg.look.effect == VID_GRILLE; }
+static bool on_vhs(void) { return cfg.look.effect == VID_VHS; }
+static const si_item_t effects[] = {
+    {"Effect", SI_RADIO, 0, VID_EFFECTS - 1, effect_opts, .var = &cfg.look.effect,
+     .help = "An old television: dark lines, with coloured columns too. Or a worn tape, with settings of its own."},
+    {"Scanlines", SI_INT, 0, 10, .visible = on_crt, .var = &cfg.look.scanlines, .help = "How dark they are."},
+    {"Colour smear", SI_INT, 0, 10, .visible = on_vhs, .var = &cfg.look.vhs.smear, .help = "How far the colours run to the right."},
+    {"Faded colours", SI_INT, 0, 10, .visible = on_vhs, .var = &cfg.look.vhs.fade, .help = "0: as recorded."},
+    {"Noise", SI_INT, 0, 10, .visible = on_vhs, .var = &cfg.look.vhs.noise, .help = "The grain over all of the picture."},
+    {"Wobble", SI_INT, 0, 10, .visible = on_vhs, .var = &cfg.look.vhs.wobble, .help = "Lines that do not start one under the other."},
+    {"Tracking errors", SI_INT, 0, 10, .visible = on_vhs, .var = &cfg.look.vhs.tracking,
+     .help = "The band that climbs now and then, and the torn lines at the bottom. More: stronger, and more often."},
+    {"Dropouts", SI_INT, 0, 10, .visible = on_vhs, .var = &cfg.look.vhs.dropouts, .help = "White dashes, where the tape has lost its coating."},
+};
+#endif
 static const si_item_t sound[] = {
     {"Output", SI_RADIO, 0, AUDIO_COUNT - 1, audio_opts, NULL, audio_ok, .get = get_audio, .set = set_audio,
      .help = "Board: its own sound output, or a sound HAT if there is one. HDMI: through the picture's cable."},
@@ -137,6 +162,9 @@ static const si_item_t system_items[] = {
 };
 static const si_cat_t cats[] = {
     {"Picture", picture, COUNT(picture), NULL},
+#if !FRANK_VIDEO_HDMI_LUT
+    {"Effects", effects, COUNT(effects), NULL},
+#endif
     {"Sound", sound, COUNT(sound), NULL},
     {"Playing", playing, COUNT(playing), NULL},
     {"System", system_items, COUNT(system_items), NULL},
@@ -174,6 +202,7 @@ static const char *play(char *path, size_t n, bool *next) {
         return bad;
     }
     vid_black(false);
+    playing_now = true;
     uint32_t colours[16];
     osd_palette(colours);
     vid_bar_palette(colours);
@@ -251,6 +280,7 @@ static const char *play(char *path, size_t n, bool *next) {
     }
     vid_bar_show(false);
     vid_text(NULL);
+    playing_now = false;
     const int at = (int)(player_at() / 1000000);
     player_close();
     vid_menus(true);
@@ -271,6 +301,7 @@ void fw_ui_run(bool card) {
     frank_console_add("play", c_play, "FILE: play it");
     frank_console_add("flat", c_flat, "FILE: play it as fast as it goes");
     frank_console_add("st", c_stats, "the player's counters");
+    frank_console_add("fx", c_fx, "[0..3]: the effect (off, scanlines, grille, VHS); with cfg scanlines, vhs_...: how it looks, taken now");
     frank_console_add("seek", c_seek, "SECONDS: go there");
     fw_inject_init();
     ui_set_buffers(bg, back);
