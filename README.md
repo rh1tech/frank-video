@@ -1,6 +1,8 @@
-# FRANK VIDEO
+<a href="https://frank2350.com/"><img src="https://raw.githubusercontent.com/rh1tech/frank/master/.github/frank-banner.svg" alt="FRANK: small boards that run old computers and consoles. frank2350.com, rh1.tech, by Mikhail Matveev" width="100%"></a>
 
-Official page: **[frank.rh1.tech](https://frank.rh1.tech/)** — hub for all FRANK boards and firmware.
+<p align="center"><a href="https://frank2350.com/"><b>frank2350.com</b></a> · <a href="https://frank2350.com/firmware">All firmware</a> · <a href="https://rh1.tech/">rh1.tech</a></p>
+
+# FRANK VIDEO
 
 FRANK Video is a film player for the Raspberry Pi Pico 2 (RP2350), for the FRANK boards: MPEG-1 video with stereo sound from the SD card to HDMI, at up to 640x360 in 24-bit colour. The board's side is [frank-sdk](https://github.com/rh1tech/frank-sdk).
 
