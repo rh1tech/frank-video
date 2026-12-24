@@ -11,6 +11,7 @@
 #include "cfg.h"
 #include "ff.h"
 #include "diskio.h"
+#include "frank/input.h"
 #include "frank/platform.h"
 #include "frank/storage.h"
 #include "frank/video.h"
@@ -48,5 +49,6 @@ int main(void) {
     vid_init();
     frank_video_set_dvi(cfg.audio != AUDIO_HDMI);
     jobs_init();
+    frank_input_init();   /* USB, PS/2 and the NES pads: polled by ui_hal_buttons() */
     fw_ui_run(fr == FR_OK);
 }
