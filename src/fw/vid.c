@@ -18,24 +18,29 @@
 #include "hardware/sync.h"
 #include "hardware/timer.h"
 #include "pico/stdlib.h"
-#define VID_HSTX (FRANK_VIDEO_HDMI_BACKEND_HSTX && !FRANK_VIDEO_HDMI_LUT)
 #if VID_HSTX
 #include "hardware/structs/bus_ctrl.h"
 #include "hardware/structs/m33.h"
 #include "psx_video.h"
+#elif VID_TV
+#include "hardware/structs/bus_ctrl.h"
+#include "hardware/structs/m33.h"
+#include "tv.h"
 #endif
 
 #define HOT(f) __not_in_flash_func(f)
 #if VID_HSTX
 #define MAX_W 720
 typedef uint32_t px_t;      /* a pixel is a word, 8 bits a channel (convert.h) */
+#elif VID_TV
+#define MAX_W TV_W
 #else
 #define MAX_W FRANK_VIDEO_MAX_W
 typedef uint16_t px_t;      /* 12-bit RGB */
 #endif
 
 uint8_t vid_arena[VID_ARENA] __attribute__((aligned(4)));
-#if VID_HSTX
+#if VID_HSTX || VID_TV
 uint8_t vid_bar[VID_BAR_H][320] __attribute__((aligned(4)));
 #else
 uint8_t vid_bar[VID_BAR_H][320] __attribute__((aligned(4), section(".psram_bss.bar")));
@@ -60,7 +65,20 @@ typedef struct {
 } view_t;
 static view_t view, view_next;
 static volatile bool view_new;
-static uint16_t xmaps[2][MAX_W], *volatile xmap = xmaps[0], *xmap_next = xmaps[1];     /* (xmap_next: core 0's, but while view_new) */
+#if VID_TV
+#define PAD 64                  /* a tape's rows start late: what is before the first sample */
+#else
+#define PAD 0
+#endif
+static uint16_t xmaps[2][PAD + MAX_W], *volatile xmap = xmaps[0] + PAD, *xmap_next = xmaps[1] + PAD;     /* (xmap_next: core 0's, but while view_new) */
+#if VID_TV
+static uint16_t ui_map[TV_W];           /* the menus' and the bar's pixel of each sample */
+typedef struct { uint8_t y[256]; uint32_t c[256]; } tv_pal_t;
+static tv_pal_t pal, pal_next;
+static volatile bool pal_new;
+static uint8_t bar_y[16];
+static uint32_t bar_c[16];
+#else
 static uint32_t slots_old;              /* those with another view's edges, a bit each */
 #if VID_HSTX
 #define SLOT_W (MAX_W + 16)     /* a tape's rows may end late */
@@ -77,6 +95,7 @@ static volatile bool pal_new;
 static px_t bar_pal[16];
 #else
 static uint32_t bar_pairs[256];
+#endif
 #endif
 static volatile bool smooth = true;
 static volatile bool menus, blank = true, bar_on;
@@ -156,11 +175,15 @@ static void colours_for(int r);
 #endif
 static void HOT(on_vsync)(void) {
     vid_vsyncs++;
-#if VID_HSTX
+#if VID_HSTX || VID_TV
     if (view.effect == VID_VHS) vhs_frame();
 #endif
     if (pal_new) {
+#if VID_TV
+        for (int i = 0; i < 256; i++) ((volatile uint8_t *)pal.y)[i] = pal_next.y[i], ((volatile uint32_t *)pal.c)[i] = pal_next.c[i];
+#else
         for (int i = 0; i < 256; i++) ((volatile px_t *)pal)[i] = pal_next[i];
+#endif
         pal_new = false;
     }
     bool had_view = true;
@@ -168,7 +191,9 @@ static void HOT(on_vsync)(void) {
         view = view_next;
         uint16_t *const m = xmap;
         xmap = xmap_next, xmap_next = m;
+#if !VID_TV
         slots_old = 15;
+#endif
         had_view = false;
         view_new = false;
     }
@@ -426,6 +451,91 @@ static const px_t *HOT(line_of)(uint32_t L) {
     }
     return line;
 }
+#elif VID_TV
+static tv_line_t tv_l;
+static uint8_t pal_white;
+static int tape_sharp = 256;
+static uint32_t dark_of = 256;
+static uint32_t noise[2 * VHS_NOISE];
+/* how long the lines take (the console's "lines") */
+static volatile uint32_t line_most, line_most_at, line_sum, line_n;
+
+static void HOT(text_over)(uint32_t row) {
+    const uint8_t *b = text_bits[row];
+    int x = TV_W - 32 - text_w * 3;
+    for (int i = 0; i < text_w; i++)
+        for (int k = 0; k < 3; k++, x++) {
+            tv_l.y[x] = b[i >> 3] & (0x80 >> (i & 7)) ? pal_white : tv_black;
+            tv_l.c[x >> 2] = 0;
+        }
+}
+
+/* the line in tv_l; false: a black one */
+static bool HOT(line_of)(uint32_t L) {
+    const view_t *v = &view;
+    if (blank) return false;
+    if (menus) {
+        const uint8_t *a = vid_arena + L * 640;
+        tv_index(&tv_l, a, a + (TV_STEP - 1) * 640, ui_map, pal.y, pal.c);
+        return true;
+    }
+    if (!have_frame) return false;
+    const int at = (int)L - v->y;
+    const bool in = (unsigned)at < (unsigned)v->h;
+    int r = 0, r2 = 0;
+    if (in) {
+        r = v->sy + (int)((uint32_t)at * v->ystep >> 16);
+        r2 = v->sy + (int)((uint32_t)(at + TV_STEP - 1) * v->ystep >> 16);
+        if (r2 >= v->sy + v->sh) r2 = r;
+    }
+    const int b = (int)L - (v->out_h - VID_BAR_H - 16);
+    if (bar_on && (unsigned)b < VID_BAR_H) {
+        /* 4 bits a pixel: a byte each first */
+        static uint8_t row[2][640];
+        for (int k = 0; k < TV_STEP; k++) {
+            const uint8_t *s = vid_bar[b + k];
+            for (int i = 0; i < 320; i++) row[k][2 * i] = s[i] >> 4, row[k][2 * i + 1] = s[i] & 15;
+        }
+        tv_index(&tv_l, row[0], row[TV_STEP - 1], ui_map, bar_y, bar_c);
+    } else if (in) {
+        const int st = shown_stride, c = (r >> 1) * (st >> 1) + (v->sx >> 1);
+        const uint8_t *const y = shown_f.y + r * st + v->sx;
+        const bool tape = v->effect == VID_VHS;
+        vhs_row_t k;
+        if (tape) {
+            vhs_row(at, v->w, v->h, &k);
+            if (k.right > PAD) k.right = PAD;
+        } else k.right = 0;
+        tv_fill(&tv_l, 0, v->x);
+        tv_film(&tv_l, v->x, v->w, y, r2 != r ? shown_f.y + r2 * st + v->sx : NULL, shown_f.cb + c, shown_f.cr + c, xmap - k.right, v->sw);
+        if (tape) {
+            tv_tape(&tv_l, v->x, v->w, k.noise, VHS_ROW_NOISE, tape_sharp);
+            for (int i = 0; i < k.right; i++) ((volatile uint8_t *)tv_l.y)[v->x + i] = tv_black, tv_l.c[(v->x + i) >> 2] = 0;
+            if (k.drop_w) tv_drop(&tv_l, v->x + k.drop_x, k.drop_w);
+        } else if (v->effect) {
+            /* the dark lines by twos of the 480: interlaced, one field would be
+             * dark and flicker; cvbs has each two in one */
+            if (L & 2) tv_dark(&tv_l, v->x, v->w, dark_of);
+            else if (v->effect == VID_GRILLE) tv_grille(&tv_l, v->x, v->w);
+        }
+        tv_fill(&tv_l, v->x + v->w, TV_W - v->x - v->w);
+    } else tv_fill(&tv_l, 0, TV_W);
+    if (in) beam_row = r2 + 1;              /* read, down to this one */
+    else if (at >= v->h) beam_row = 1 << 16;
+    if (text_on && L - 16 < 32) text_over((L - 16) >> 2);
+    return true;
+}
+bool HOT(vid_tv_line)(uint32_t L, bool neg, tv_out_t *out) {
+    static uint32_t seed = 1;
+    const uint32_t t0 = m33_hw->dwt_cyccnt;
+    const bool some = line_of(L);
+    seed = seed * 1664525u + 1013904223u;
+    if (some) tv_modulate(&tv_l, neg, seed >> 3, out);
+    const uint32_t dt = m33_hw->dwt_cyccnt - t0;
+    if (dt > line_most) line_most = dt, line_most_at = L;
+    line_sum += dt >> 4, line_n++;
+    return some;
+}
 #else
 static void HOT(bar_line)(uint32_t row, uint16_t *out, int w) {
     const uint8_t *s = vid_bar[row];
@@ -524,7 +634,7 @@ static void HOT(on_line)(uint32_t L, psxv_line_t *ln) {
     line_sum += dt >> 4, line_n++;
     ln->mode = PSXV_LINE_NATIVE;            /* (32-bit pixels: CMakeLists.txt, video_hstx32) */
 }
-#else
+#elif !VID_TV
 #define BITS 4
 static void HOT(on_line)(uint32_t row, uint32_t sub, frank_line_t *ln) {
     (void)sub;
@@ -538,6 +648,16 @@ static void HOT(on_line)(uint32_t row, uint32_t sub, frank_line_t *ln) {
 }
 #endif
 
+#if VID_TV
+void vid_palette(const uint32_t *rgb) {
+    while (pal_new) tight_loop_contents();
+    for (int i = 0; i < 256; i++) tv_colour(rgb[i], &pal_next.y[i], &pal_next.c[i]);
+    pal_new = true;
+}
+void vid_bar_palette(const uint32_t rgb[16]) {
+    for (int i = 0; i < 16; i++) tv_colour(rgb[i], &bar_y[i], &bar_c[i]);
+}
+#else
 static px_t pack(uint32_t c) {
 #if VID_HSTX
     return PX32(c >> 16 & 255, c >> 8 & 255, c & 255);
@@ -557,6 +677,7 @@ void vid_bar_palette(const uint32_t rgb[16]) {
     for (int i = 0; i < 256; i++) bar_pairs[i] = pack(rgb[i >> 4]) | (uint32_t)pack(rgb[i & 15]) << 16;
 #endif
 }
+#endif
 void vid_bar_show(bool on) { bar_on = on; }
 static vid_look_t look;
 void vid_look(const vid_look_t *l) { look = *l; }
@@ -567,6 +688,15 @@ void vid_colours(int brightness, int contrast, int colour) {
      * as bright; a tape: its colours a little weaker */
     conv32_init(brightness, contrast, tape ? colour - colour * look.vhs.fade / 14 : colour, crt ? 256 + look.scanlines * 5 : 256,
                 tape ? vhs_lift(&look.vhs) : 0, 256 - look.scanlines * 18);
+    if (tape) {
+        tape_sharp = vhs_sharp(&look.vhs);
+        vhs_init(noise, &look.vhs);
+    }
+#elif VID_TV
+    const bool crt = look.effect == VID_SCANLINES || look.effect == VID_GRILLE, tape = look.effect == VID_VHS;
+    tv_colours(brightness, contrast, tape ? colour - colour * look.vhs.fade / 14 : colour, crt ? 256 + look.scanlines * 5 : 256,
+               tape ? vhs_lift(&look.vhs) : 0);
+    dark_of = 256 - (uint32_t)look.scanlines * 18;
     if (tape) {
         tape_sharp = vhs_sharp(&look.vhs);
         vhs_init(noise, &look.vhs);
@@ -597,6 +727,16 @@ void vid_text(const char *s) {
 
 /* ---- the screen's mode and the picture on it ---- */
 
+#if VID_TV
+static void take_view(const view_t *v) {
+    while (view_new) tight_loop_contents();
+    view_next = *v;
+    __dmb();
+    view_new = true;
+    const uint32_t n = vid_vsyncs;
+    while (view_new && vid_vsyncs - n < 4) tight_loop_contents();
+}
+#else
 static int mode_now = FRANK_MODE_640x480_60;
 static frank_timing_t timing_now;
 static bool select_mode(int m) {
@@ -633,6 +773,7 @@ static void take_view(const view_t *v) {
     const uint32_t n = vid_vsyncs;
     while (view_new && vid_vsyncs - n < 4) tight_loop_contents();
 }
+#endif
 
 static char view_words[48];
 const char *vid_view_text(void) { return view_words; }
@@ -640,6 +781,12 @@ const char *vid_view_text(void) { return view_words; }
 void vid_view(const vid_view_t *in) {
     view_t v = {0};
     const int w = in->w & ~1, h = in->h & ~1;
+#if VID_TV
+    /* one mode, of 480 lines; its samples are narrower than they are high */
+    const int screen_sar = 640 * 1000 / TV_W;
+    frame_stride = (in->w + 15) & ~15;
+    v.out_w = TV_W, v.out_h = 480;
+#else
     int m = FRANK_MODE_640x480_60;
     int screen_sar = 1000;                              /* a screen pixel's width / height */
     if (in->auto_mode && w > 340 && w <= 360) {         /* Video CD and DVD sizes: twice, exactly */
@@ -653,15 +800,18 @@ void vid_view(const vid_view_t *in) {
     const frank_timing_t *t = &timing_now;
     v.out_w = t->h_active, v.out_h = t->v_active;
     refresh_us = 1000000000u / frank_timing_refresh_mhz(t);
+#endif
     /* the picture's shape in screen pixels, as wide as the screen */
     const int sar = in->sar_1000 * 1000 / screen_sar;
     int64_t dw = v.out_w, dh = dw * h * 1000 / ((int64_t)w * sar);
     if (in->size == VID_FILL ? dh < v.out_h : dh > v.out_h) dh = v.out_h, dw = dh * w * sar / (h * 1000);
 #define NEAR(a, b) ((a) * 100 >= (b) * 95 && (a) * 100 <= (b) * 105)
     int z = 0;
+#if !VID_TV                                             /* (samples are no pixels) */
     if (in->size == VID_EXACT) z = w * 2 <= v.out_w && h * 2 <= v.out_h ? 2 : w <= v.out_w + 8 && h <= v.out_h ? 1 : 0;
     else if (NEAR(dw, w * 2) && NEAR(dh, h * 2)) z = 2;
     else if (NEAR(dw, w) && NEAR(dh, h)) z = 1;
+#endif
     if (z) {                                            /* pixel for pixel, or each 2 x 2 */
         v.scale = z == 2 ? SCALE_2 : SCALE_1;
         const int cw = v.out_w / z, ch = v.out_h / z;   /* the screen in picture pixels */
@@ -678,7 +828,7 @@ void vid_view(const vid_view_t *in) {
         if (dw > v.out_w) v.sw = (int)((int64_t)w * v.out_w / dw) & ~3, dw = v.out_w;
         if (dh > v.out_h) v.sh = (int)((int64_t)h * v.out_h / dh) & ~1, dh = v.out_h;
         v.w = (int)dw & ~3, v.h = (int)dh & ~1;
-        v.x = ((v.out_w - v.w) / 2) & ~1;
+        v.x = ((v.out_w - v.w) / 2) & (VID_TV ? ~3 : ~1);
         v.ystep = (uint32_t)(((uint64_t)v.sh << 16) / (uint32_t)v.h);
 #if VID_HSTX
         v.steps = conv32_steps(xmap_next, v.sw, v.w);
@@ -688,16 +838,21 @@ void vid_view(const vid_view_t *in) {
     }
     v.sx = ((w - v.sw) / 2) & ~1, v.sy = ((h - v.sh) / 2) & ~1;
     v.y = (v.out_h - v.h) / 2;
+#if VID_TV
+    v.y &= ~1;                                          /* (cvbs shows them two in one) */
+#endif
     v.effect = look.effect;
     take_view(&v);
-    snprintf(view_words, sizeof view_words, "%d\xC3\x97%d on %d\xC3\x97%d", v.w, v.h, v.out_w, v.out_h);
+    snprintf(view_words, sizeof view_words, "%d\xC3\x97%d on %d\xC3\x97%d", VID_TV ? v.w * 640 / v.out_w : v.w, v.h, VID_TV ? 640 : v.out_w, v.out_h);
 }
 
 void vid_menus(bool on) {
     if (on) {
         blank = true;
         vid_wait_vsync();
+#if !VID_TV
         set_mode(FRANK_MODE_640x480_60);
+#endif
         const view_t v = {.out_w = 640, .out_h = 480};
         menus = true;
         take_view(&v);
@@ -740,6 +895,16 @@ static void pump_start(void) {
 }
 #endif
 
+#if VID_TV
+static void cmd_lines(const char *a) {
+    (void)a;
+    const uint32_t mhz = clock_get_hz(clk_sys) / 1000000, n = line_n;
+    printf("lines: %lu.%lu us at most (line %lu), %lu.%lu on average; %s\n",
+           (unsigned long)(line_most / mhz), (unsigned long)(line_most * 10 / mhz % 10), (unsigned long)line_most_at,
+           (unsigned long)(n ? line_sum / n * 16 / mhz : 0), (unsigned long)(n ? line_sum / n * 160 / mhz % 10 : 0), view_words);
+    line_most = line_sum = line_n = 0;
+}
+#endif
 #if VID_HSTX
 /* "lines": how long the picture's lines took since the last look, and the
  * part of core 1 the whole output takes */
@@ -759,12 +924,12 @@ static void cmd_lines(const char *a) {
 #endif
 
 static void HOT(core1_main)(void) {
-#if VID_HSTX
+#if VID_HSTX || VID_TV
     m33_hw->demcr |= M33_DEMCR_TRCENA_BITS;
     m33_hw->dwt_ctrl |= M33_DWT_CTRL_CYCCNTENA_BITS;
 #endif
     frank_video_start();
-#if VID_HSTX
+#if VID_HSTX || VID_TV
     /* a line has its time, the decoder on the other core has not: this core
      * first where both want the same bank */
     hw_set_bits(&bus_ctrl_hw->priority, BUSCTRL_BUS_PRIORITY_PROC1_BITS);
@@ -780,17 +945,24 @@ static void HOT(core1_main)(void) {
 }
 
 void vid_init(void) {
+#if VID_TV
+    tv_init(clock_get_hz(clk_sys));
+    uint32_t c;
+    tv_colour(0xFFFFFF, &pal_white, &c);
+    for (int i = 0; i < 256; i++) tv_colour(0, &pal.y[i], &pal.c[i]);
+    for (int i = 0; i < TV_W; i++) ui_map[i] = (uint16_t)((i * 2 + 1) * 640 / (TV_W * 2));
+#endif
     vid_colours(0, 10, 10);
     frank_video_init();
     frank_video_set_vsync_callback(on_vsync);
 #if VID_HSTX
     psxv_set_line_callback(on_line);        /* its own lines: 24-bit colour (the SDK's line builder has 12) */
-#else
+#elif !VID_TV
     if (!frank_video_set_line_callback(on_line)) printf("video: %s takes no lines\n", frank_video_backend());
 #endif
     view = (view_t){.out_w = 640, .out_h = 480};
     menus = true;
-#if VID_HSTX
+#if VID_HSTX || VID_TV
     frank_console_add("lines", cmd_lines, "how long the picture's lines take to make");
 #endif
     frank_launch_core1(core1_main);

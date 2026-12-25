@@ -8,28 +8,35 @@
 # Licensed under the GNU General Public License v3.0 or later.
 # See LICENSE for the full license text.
 #
-# Usage: ./build.sh [BOARD] [usb] [-clean] [cmake options...]
+# Usage: ./build.sh [BOARD] [composite|cvbs] [usb|uart] [-clean] [cmake options...]
 #   BOARD    M1 M2 NA NB FZ FN Z0 OP AF OL PB (default M2)
+#   composite, cvbs   a television's picture instead of HDMI's: M2 (FRANK PGA
+#            rev A), PB (FRANK PGA rev B, one pin)
+#   uart     the console on UART0 (a debug probe; PB), USB stays the keyboard's
 #   usb      a development build: the USB CDC console on the native port
 #            ("~BOOT~", "~C help~"), the keyboard on PS/2 or PIO-USB.
 #            Without it the native port is the keyboard's and the gamepads'.
 #   -clean   start the build directory over
-# Output: build/<board>[-usb]/<board>_frank-video_<output>.uf2
+# Output: build/<board>[-<output>][-usb|-uart]/<board>_frank-video_<output>.uf2
 # FRANK_SDK may point at another frank-sdk checkout (default: ./frank-sdk).
 
 set -euo pipefail
 cd "$(dirname "$0")"
-BOARD=M2; USB=0; CLEAN=0; OPTS=()
+BOARD=M2; USB=0; UART=0; OUT=; CLEAN=0; OPTS=()
 for a in "$@"; do
     case $a in
         usb) USB=1 ;;
+        uart) UART=1 ;;
+        composite|cvbs) OUT=$a ;;
         -clean) CLEAN=1 ;;
         -D*) OPTS+=("$a") ;;
-        -h|--help) sed -n 11,20p "$0"; exit 0 ;;
+        -h|--help) sed -n 11,24p "$0"; exit 0 ;;
         *) BOARD=$(echo "$a" | tr a-z A-Z) ;;
     esac
 done
 B=build/$(echo "$BOARD" | tr A-Z a-z)
+[ -n "$OUT" ] && B=$B-$OUT && OPTS+=(-DFRANK_VIDEO_OUT=$OUT)
+[ $UART = 1 ] && B=$B-uart && OPTS+=(-DFRANK_CONSOLE=uart -DFRANK_USB_HOST=native)
 [ $USB = 1 ] && B=$B-usb && OPTS+=(-DFRANK_CONSOLE=usb)
 [ $CLEAN = 1 ] && rm -rf "$B"
 mkdir -p build

@@ -4,7 +4,7 @@
 
 # FRANK VIDEO
 
-FRANK Video is a film player for the Raspberry Pi Pico 2 (RP2350), for the FRANK boards: MPEG-1 video with stereo sound from the SD card to HDMI, at up to 640x360 in 24-bit colour. The board's side is [frank-sdk](https://github.com/rh1tech/frank-sdk).
+FRANK Video is a film player for the Raspberry Pi Pico 2 (RP2350), for the FRANK boards: MPEG-1 video with stereo sound from the SD card to HDMI, at up to 640x360 in 24-bit colour, or to a television (composite). The board's side is [frank-sdk](https://github.com/rh1tech/frank-sdk).
 
 <p align="center">
   <img src="screenshots/welcome.png" width="45%" alt="FRANK Video's welcome screen" />
@@ -17,15 +17,24 @@ FRANK Video is a film player for the Raspberry Pi Pico 2 (RP2350), for the FRANK
 
 ## Boards
 
-One HDMI image a board. **8 MB of PSRAM is required.** The processor runs at 504 MHz.
+An HDMI image a board, `<board>_frank-video_hdmi_A_BB.uf2`. **8 MB of PSRAM is required.** The processor runs at 504 MHz.
 
 | Board | Image | Films at full size |
 |-------|-------|-------|
-| FRANK M2 / Murmulator 2.0 | `m2_frank-video` | to 640x360 |
-| NA, NB, FZ, FN, OP, AF, OL, PB | `<board>_frank-video` | to 640x360 |
-| FRANK M1 / Murmulator 1.x, Z0 | `m1_frank-video`, `z0_frank-video` | to 384 pixels wide |
+| FRANK M2 / Murmulator 2.0 | `m2_frank-video_hdmi` | to 640x360 |
+| NA, NB, FZ, FN, OP, AF, OL, PB | `<board>_frank-video_hdmi` | to 640x360 |
+| FRANK M1 / Murmulator 1.x, Z0 | `m1_frank-video_hdmi`, `z0_frank-video_hdmi` | to 384 pixels wide |
 
-M1 and Z0 make their HDMI with the PIO, which leaves less memory and time: 12-bit colour, and larger films at half their size. Only the M2 has been run with this version; the other images build, but nobody has tried them yet.
+Two boards have a television's picture too, in images of their own (NTSC colour):
+
+| Board | Image | Picture |
+|-------|-------|-------|
+| FRANK PGA rev B (PB) | `pb_frank-video_cvbs` | composite from one pin, 240 lines, at 501 MHz |
+| FRANK PGA rev A (M2) | `m2_frank-video_composite` | composite from the video pins, 480 lines interlaced |
+
+Their sound is the board's own; the Video CD modes are HDMI's only.
+
+M1 and Z0 make their HDMI with the PIO, which leaves less memory and time: 12-bit colour, and larger films at half their size. HDMI has been run on the M2 and the PB, and composite on both of its boards; the other images build, but nobody has tried them yet.
 
 ## Features
 
@@ -65,7 +74,7 @@ Put them on the SD card (FAT32 or exFAT), in `/video` or anywhere else.
 
 ## Effects
 
-In the settings (F12), on the boards with HSTX (all but M1 and Z0):
+In the settings (F12), on the boards with HSTX (all but M1 and Z0) and on composite:
 
 - **Scanlines**, and **scanlines + grille**: the dark lines and the coloured columns of an old television, as dark as you like
 - **VHS tape**: smeared and faded colours, noise, lines that wobble, tracking errors, dropouts, each from 0 to 10
@@ -94,6 +103,8 @@ Hold BOOTSEL, plug the board in, and copy its UF2 to the RP2350 drive (or `picot
 ```
 git submodule update --init
 ./build.sh M2              # build/m2/m2_frank-video_hdmi.uf2
+./build.sh PB cvbs         # composite: the one-pin output of FRANK PGA rev B
+./build.sh M2 composite    # composite: FRANK PGA rev A
 ./build.sh M2 usb          # a development build: the USB port is a console
 ./flash.sh                 # flashes the development build, through the console
 ./release.sh 2.00          # every board's image, into release/
@@ -105,7 +116,7 @@ On the development build's console `~C help~` lists the commands (`play FILE`, `
 - `tools/host_render.sh`: the menus drawn on the desktop
 - `tools/install-hooks.sh`: the git hooks of this repository
 
-The build changes two of frank-sdk's files on the way, as copies in the build folder: the linker script (a smaller stack, the unused line builder out of the SRAM) and the HSTX driver (32-bit pixels).
+The build changes frank-sdk's files on the way, as copies in the build folder: the linker script (a smaller stack, the unused line builder out of the SRAM), the HSTX driver (32-bit pixels) and, for composite, its two drivers (the player makes their samples itself: `src/fw/tv.c`).
 
 ## License
 

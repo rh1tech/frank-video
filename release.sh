@@ -11,7 +11,7 @@
 # The release images, one a board.
 #
 # Usage: ./release.sh [A.BB] [--publish]   (asks when the version is not given)
-# Output: release/<board>_frank-video_A_BB.uf2
+# Output: release/<board>_frank-video_<output>_A_BB.uf2
 
 
 set -e
@@ -108,11 +108,13 @@ echo "$MAJOR $MINOR" > "$VERSION_FILE"
 RELEASE_DIR="$SCRIPT_DIR/release"
 mkdir -p "$RELEASE_DIR"
 
-# One image a board, HDMI: it starts at the safe clocks and runs at the
+# An image a board, HDMI: it starts at the safe clocks and runs at the
 # settings'. No DVI images: the HDMI image is DVI while the sound is not on
 # HDMI. The UKTailwind (TW) is left out: frank-sdk marks it unstable.
 CONFIGS=()
 for b in ${BOARDS:-M1 M2 NA NB FZ FN Z0 OP AF OL PB}; do CONFIGS+=("$b hdmi"); done
+# and composite's, for the two boards that have it (FRANK PGA rev A and rev B)
+[[ -n "${BOARDS:-}" ]] || CONFIGS+=("M2 composite" "PB cvbs")
 
 BUILD=build/release
 BUILD_COUNT=0
@@ -124,35 +126,40 @@ echo ""
 echo -e "${YELLOW}Building $TOTAL_BUILDS firmware variants...${NC}"
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
-for config in "${CONFIGS[@]}"; do
-    read -r BOARD OUT BACKEND <<< "$config"
-    BUILD_COUNT=$((BUILD_COUNT + 1))
-    EXTRA=()
-    [[ -n "$BACKEND" ]] && EXTRA=(-DFRANK_VGA_BACKEND="$BACKEND")
-
-    echo ""
-    echo -e "${CYAN}[$BUILD_COUNT/$TOTAL_BUILDS] $BOARD $OUT $BACKEND${NC}"
-
-    rm -rf "$BUILD"
-    if cmake -S . -B "$BUILD" -G Ninja -DFRANK_BOARD="$BOARD" -DFRANK_VIDEO_OUT="$OUT" \
-            "${EXTRA[@]}" -DCMAKE_BUILD_TYPE=Release > /dev/null 2>&1 && cmake --build "$BUILD" -j8 > /dev/null 2>&1; then
-        UF2=$(ls "$BUILD"/*_frank-video_*.uf2 | head -1)
-        NAME=$(basename "$UF2" .uf2)
-        O=${NAME##*_frank-video_}
-        SUFFIX=""
-        [[ "$O" != hdmi ]] && SUFFIX="-$O"
-        OUTPUT_NAME="${NAME%%_frank-video_*}_frank-video${SUFFIX}_${VERSION}.uf2"
-        cp "$UF2" "$RELEASE_DIR/$OUTPUT_NAME"
-        SUCCEEDED+=("$OUTPUT_NAME")
-        echo -e "  ${GREEN}✓ Success${NC} → release/$OUTPUT_NAME"
-    else
-        echo -e "  ${RED}✗ Build failed${NC}"
-        FAILED=$((FAILED + 1))
-    fi
+# JOBS of them at a time, each in a folder of its own
+JOBS=${JOBS:-3}
+build_one() {   # board, output
+    local dir="$BUILD/$1-$2"
+    rm -rf "$dir"
+    mkdir -p "$dir"
+    cmake -S . -B "$dir" -G Ninja -DFRANK_BOARD="$1" -DFRANK_VIDEO_OUT="$2" -DCMAKE_BUILD_TYPE=Release > "$dir.log" 2>&1 \
+        && cmake --build "$dir" -j4 >> "$dir.log" 2>&1 && touch "$dir/built"
+}
+for ((i = 0; i < TOTAL_BUILDS; i += JOBS)); do
+    for config in "${CONFIGS[@]:i:JOBS}"; do
+        read -r BOARD OUT <<< "$config"
+        build_one "$BOARD" "$OUT" &
+    done
+    wait
+    for config in "${CONFIGS[@]:i:JOBS}"; do
+        read -r BOARD OUT <<< "$config"
+        BUILD_COUNT=$((BUILD_COUNT + 1))
+        echo -e "${CYAN}[$BUILD_COUNT/$TOTAL_BUILDS] $BOARD $OUT${NC}"
+        if [[ -f "$BUILD/$BOARD-$OUT/built" ]]; then
+            UF2=$(ls "$BUILD/$BOARD-$OUT"/*_frank-video_*.uf2 | head -1)
+            OUTPUT_NAME="$(basename "$UF2" .uf2)_${VERSION}.uf2"
+            cp "$UF2" "$RELEASE_DIR/$OUTPUT_NAME"
+            SUCCEEDED+=("$OUTPUT_NAME")
+            echo -e "  ${GREEN}✓ Success${NC} → release/$OUTPUT_NAME"
+        else
+            echo -e "  ${RED}✗ Build failed${NC}: $BUILD/$BOARD-$OUT.log"
+            FAILED=$((FAILED + 1))
+        fi
+    done
 done
 
-# Clean up
-rm -rf "$BUILD"
+# Clean up (the logs of a failed one stay)
+[[ $FAILED -gt 0 ]] || rm -rf "$BUILD"
 
 echo ""
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
@@ -170,7 +177,7 @@ if [[ $PUBLISH -eq 1 ]]; then
     TAG="v${VDOT}"
     NOTES="$RELEASE_DIR/notes_${VERSION}.md"
     cat > "$NOTES" <<NOTES_EOF
-An MPEG-1 video player for the FRANK boards and their relatives (RP2350, 8 MB PSRAM, HDMI, USB or PS/2 keyboard, gamepads).
+An MPEG-1 video player for the FRANK boards and their relatives (RP2350, 8 MB PSRAM, HDMI or composite, USB or PS/2 keyboard, gamepads).
 
 **Install**
 

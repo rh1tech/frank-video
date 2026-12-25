@@ -25,6 +25,7 @@
 #include "frank/platform.h"
 #include "pico/stdlib.h"
 #include "hardware/clocks.h"
+#include "hardware/structs/qmi.h"
 #include "hardware/vreg.h"
 #include "hardware/watchdog.h"
 #include "hardware/xip_cache.h"
@@ -155,6 +156,12 @@ static void set_clocks(int cpu, int psram, int flash) {
     xip_cache_clean_all();   // nothing written back to the PSRAM at the new timing but new data
     if (!frank_clocks_apply((unsigned)cpu, v, (unsigned)flash, rx)) printf("clocks: %d MHz cannot be made\n", cpu);
     frank_psram_retime((unsigned)psram);
+#if defined(FRANK_BOARD_PSRAM_RXDELAY) && defined(FRANK_BOARD_PSRAM_MHZ) && FRANK_CPU_MHZ != FRANK_BOARD_CPU_MHZ
+    /* frank-sdk takes the board's own read delay at the board's own clock only;
+     * cvbs runs at 501 MHz for its 504, and the rule's delay misreads there too */
+    if (cpu * 100 >= FRANK_BOARD_CPU_MHZ * 99 && cpu <= FRANK_BOARD_CPU_MHZ && psram >= FRANK_BOARD_PSRAM_MHZ)
+        hw_write_masked(&qmi_hw->m[1].timing, FRANK_BOARD_PSRAM_RXDELAY << QMI_M1_TIMING_RXDELAY_LSB, QMI_M1_TIMING_RXDELAY_BITS);
+#endif
     frank_console_reclock();
 }
 
@@ -186,6 +193,8 @@ void __wrap_frank_reboot_clean(bool bootsel) {
     watchdog_hw->scratch[SCRATCH] = 0;
     __real_frank_reboot_clean(bootsel);
 }
+// but one after an abort is: a PSRAM that misreads breaks malloc before its test
+void cfg_crash_reboot(void) { __real_frank_reboot_clean(false); }
 
 // "~C audio auto|hdmi|speaker|headphones|hat~": the sound output from the
 // next start, saved (the bench)

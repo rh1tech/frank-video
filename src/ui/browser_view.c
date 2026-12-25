@@ -96,7 +96,7 @@ void bv_draw_footer(const bv_t *v) {
     int x = 24;
     if (e) x = ui_hint(x, y, UI_BTN_A, e->kind == BV_FILE ? "Play" : "Open");
     if (!v->at_root) x = ui_hint(x, y, UI_BTN_B, "Up");
-    x = ui_hint(x, y, UI_BTN_MENU, "Settings");
+    if (!v->note || !text_is_crisp()) x = ui_hint(x, y, UI_BTN_MENU, "Settings");     /* (composite: no room for both) */
     char pos[24];
     const char *t = v->note;
     if (!t) snprintf(pos, sizeof pos, v->count ? "%d / %d" : " ", v->sel + 1, v->count), t = pos;

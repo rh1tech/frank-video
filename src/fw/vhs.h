@@ -10,6 +10,7 @@
 
 /* its noise: weak, then strong; a word for each two pixels */
 #define VHS_NOISE 512
+#define VHS_ROW_NOISE 360       /* the most a row can take */
 typedef struct {
     int right;                  /* the row starts this many screen pixels late */
     const uint32_t *noise;

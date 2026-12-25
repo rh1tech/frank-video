@@ -38,6 +38,7 @@ extern bool clocks_reverted;            /* the last start with the chosen clocks
 #define MEM_SAFE 66
 
 bool cfg_boot(void);                    /* read; the clocks put to work (true: mount the SD card again) */
+void cfg_crash_reboot(void);     // after an abort: clocks on trial stay marked as such
 void cfg_default_clocks(void);
 int cfg_psram_top(void), cfg_flash_top(void);
 void cfg_dvi_check(void);               /* DEL at power-on: the defaults back, saved */

@@ -77,7 +77,7 @@ static const char *version_text(void) { return "v" FRANK_VERSION "  \xC2\xB7  " 
 static bool audio_ok(int v) {
     switch (v) {
     case AUDIO_AUTO: return true;
-    case AUDIO_HDMI: return frank_audio_available(FRANK_AUDIO_HDMI);
+    case AUDIO_HDMI: return !VID_TV && frank_audio_available(FRANK_AUDIO_HDMI);
     case AUDIO_SPEAKER: return frank_audio_available(FRANK_AUDIO_SPEAKER);
     case AUDIO_HEADPHONES: return frank_audio_available(FRANK_AUDIO_HEADPHONES);
 #ifdef FRANK_HAS_AUDIO_HAT
@@ -103,7 +103,7 @@ static bool psram_ok(int i) { return mem_mhz[i] <= cfg_psram_top() || !i; }
 static bool flash_ok(int i) { return mem_mhz[i] <= cfg_flash_top() || !i; }
 
 static const char *const size_opts[] = {"Whole", "Fill the screen", "Exact pixels"};
-#if !FRANK_VIDEO_HDMI_LUT
+#if VID_HSTX || VID_TV
 static const char *const effect_opts[] = {"Off", "Scanlines", "Scanlines + grille", "VHS tape"};
 #endif
 static const char *const audio_opts[] = {"Board", "HDMI", "Speaker", "Headphones", "HAT"};
@@ -112,19 +112,26 @@ static const char *const mem_opts[] = {"66 MHz", "84 MHz", "100 MHz", "126 MHz",
 #define CLOCK_HELP " From the next start; one that hangs comes back at the safe clocks."
 
 static const si_item_t picture[] = {
+#if VID_TV
+    {"Size", SI_RADIO, 0, 1, size_opts, .var = &cfg.size,
+     .help = "Whole: all of the picture, as large as fits. Fill: no black edges, its sides are cut."},
+#else
     {"Size", SI_RADIO, 0, 2, size_opts, .var = &cfg.size,
      .help = "Whole: all of the picture, as large as fits. Fill: no black edges, its sides are cut. Exact: its pixels as they are, or twice."},
-#if !FRANK_VIDEO_HDMI_LUT
+#endif
+#if VID_HSTX
     {"Smooth scaling", SI_BOOL, .var = &cfg.smooth, .help = "Films shown at twice their size: the pixels between are worked out, so that no steps show."},
 #endif
+#if !VID_TV
     {"Video CD modes", SI_BOOL, .var = &cfg.auto_mode,
      .help = "Video CD films in 720 \xC3\x97 576 at 50 Hz or 720 \xC3\x97 480: exact pixels, and even movement. Off: always 640 \xC3\x97 480 at 60 Hz."},
+#endif
     {"Brightness", SI_INT, 0, 20, .var = &cfg.brightness, .help = "10: as recorded."},
     {"Contrast", SI_INT, 0, 20, .var = &cfg.contrast, .help = "10: as recorded."},
     {"Colour", SI_INT, 0, 20, .var = &cfg.colour, .help = "10: as recorded; 0: black and white."},
     {"FPS counter", SI_BOOL, .var = &cfg.show_fps, .help = "Pictures shown a second, top right."},
 };
-#if !FRANK_VIDEO_HDMI_LUT
+#if VID_HSTX || VID_TV
 static bool on_crt(void) { return cfg.look.effect == VID_SCANLINES || cfg.look.effect == VID_GRILLE; }
 static bool on_vhs(void) { return cfg.look.effect == VID_VHS; }
 static const si_item_t effects[] = {
@@ -162,7 +169,7 @@ static const si_item_t system_items[] = {
 };
 static const si_cat_t cats[] = {
     {"Picture", picture, COUNT(picture), NULL},
-#if !FRANK_VIDEO_HDMI_LUT
+#if VID_HSTX || VID_TV
     {"Effects", effects, COUNT(effects), NULL},
 #endif
     {"Sound", sound, COUNT(sound), NULL},

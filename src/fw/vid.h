@@ -13,8 +13,13 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "frank/video.h"
 #include "mpv.h"
 #include "vhs.h"
+
+/* the outputs: VID_TV (CMakeLists.txt), a television's composite (tv.h);
+ * the HSTX; or else HDMI by the PIO */
+#define VID_HSTX (FRANK_VIDEO_HDMI_BACKEND_HSTX && !FRANK_VIDEO_HDMI_LUT && !VID_TV)
 
 /* The pictures' memory: three of 320x240, one of 640x360 (368 rows), or the
  * menus' screen */
@@ -46,7 +51,7 @@ typedef struct {
 enum { VID_FIT, VID_FILL, VID_EXACT };
 void vid_view(const vid_view_t *v);
 void vid_colours(int brightness, int contrast, int colour);
-/* An old set's or a tape's look (HSTX only); from the next vid_colours and vid_view */
+/* An old set's or a tape's look (HSTX and composite); from the next vid_colours and vid_view */
 enum { VID_PLAIN, VID_SCANLINES, VID_GRILLE, VID_VHS, VID_EFFECTS };
 typedef struct {
     int effect;

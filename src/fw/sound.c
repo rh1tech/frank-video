@@ -13,6 +13,7 @@
 #include "frank/video.h"
 #include "hardware/sync.h"
 #include "pico/stdlib.h"
+#include "vid.h"
 
 #define RING 32768u             /* a power of 2: 0.7 s and more */
 #define FEED_US 4000
@@ -52,7 +53,7 @@ static bool __not_in_flash_func(feed)(repeating_timer_t *t) {
 static void open_output(bool again) {
     int (*const open)(frank_audio_out_t, uint32_t) = again ? frank_audio_switch : frank_audio_init;
     static const frank_audio_out_t pick[AUDIO_COUNT] = {FRANK_AUDIO_AUTO, FRANK_AUDIO_HDMI, FRANK_AUDIO_SPEAKER, FRANK_AUDIO_HEADPHONES, FRANK_AUDIO_HAT};
-    const frank_audio_out_t to = pick[cfg.audio];
+    const frank_audio_out_t to = VID_TV && cfg.audio == AUDIO_HDMI ? FRANK_AUDIO_AUTO : pick[cfg.audio];     /* (settings from another image) */
     int out = -1;
     if (to == FRANK_AUDIO_HDMI) frank_video_set_dvi(false);
     if (to != FRANK_AUDIO_AUTO && frank_audio_available(to)) out = open(to, (uint32_t)rate_now);

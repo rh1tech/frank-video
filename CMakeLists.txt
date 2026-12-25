@@ -47,9 +47,22 @@ set(FRANK_HDMI_LUT_DIRECT ON CACHE BOOL "RGB444 lines on the LUT")
 
 include(${FRANK_SDK_PATH}/cmake/board.cmake)
 
-set(FRANK_VIDEO_OUT "hdmi" CACHE STRING "Video output: hdmi")
-if(NOT FRANK_VIDEO_OUT STREQUAL "hdmi" OR FRANK_HDMI_BACKEND MATCHES "^(murm|pio)$")
-    message(FATAL_ERROR "frank-video: the picture is HDMI, on the HSTX or the LUT")
+# hdmi; or a television's composite, NTSC (src/fw/tv.c): cvbs from the one PWM
+# pin of PB (FRANK PGA rev B), composite from the eight pins with resistors of
+# the M2 family (FRANK PGA rev A)
+set(FRANK_VIDEO_OUT "hdmi" CACHE STRING "Video output: hdmi, composite (M2) or cvbs (PB)")
+set(VIDEO_MHZ 504)
+set(VIDEO_TV OFF)
+if(FRANK_VIDEO_OUT STREQUAL "cvbs" AND FRANK_BOARD STREQUAL "PB")
+    set(VIDEO_TV ON)
+    set(VIDEO_MHZ 501)      # near a multiple of the samples' rate (frank-sdk's cvbs.c)
+elseif(FRANK_VIDEO_OUT STREQUAL "composite" AND FRANK_BOARD STREQUAL "M2")
+    set(VIDEO_TV ON)
+elseif(NOT FRANK_VIDEO_OUT STREQUAL "hdmi" OR FRANK_HDMI_BACKEND MATCHES "^(murm|pio)$")
+    message(FATAL_ERROR "frank-video: the picture is HDMI on the HSTX or the LUT, composite on M2, or cvbs on PB")
+endif()
+if(VIDEO_TV)
+    set(FRANK_CPU_MHZ ${VIDEO_MHZ})     # (frank-sdk takes 315 for cvbs if none is set)
 endif()
 
 # version.txt: "2 0" is 2.00
@@ -75,6 +88,11 @@ set(FW_SOURCES src/fw/browser.c src/fw/cfg.c src/fw/convert.c src/fw/font6x8.c s
     src/fw/sound.c src/fw/ui_hal_pico.c src/fw/vhs.c src/fw/vid.c)
 file(GLOB UI_SOURCES CONFIGURE_DEPENDS src/ui/*.c)
 set(MPEG_SOURCES src/mpeg/mpa.c src/mpeg/mpv.c src/mpeg/ps.c)
+if(VIDEO_TV)
+    list(REMOVE_ITEM FW_SOURCES src/fw/convert.c)
+    list(APPEND FW_SOURCES src/fw/tv.c)
+    set_source_files_properties(src/fw/tv.c PROPERTIES COMPILE_OPTIONS "-O3;-fno-tree-loop-distribute-patterns")
+endif()
 add_executable(frank-video ${FW_SOURCES} ${UI_SOURCES} ${MPEG_SOURCES})
 set_source_files_properties(src/fw/vid.c src/fw/vhs.c src/fw/convert.c src/fw/jobs.c src/fw/sound.c ${MPEG_SOURCES}
     PROPERTIES COMPILE_OPTIONS "-O3;-fno-tree-loop-distribute-patterns")
@@ -84,10 +102,11 @@ target_compile_options(frank-video PRIVATE -Wall)
 target_compile_definitions(frank-video PRIVATE
     FRANK_VERSION="${FRANK_VERSION}"
     VIDEO_BOARD="${FRANK_BOARD}"
+    VID_TV=$<BOOL:${VIDEO_TV}>
     PICO_MALLOC_PANIC=0
     PICO_HEAP_SIZE=0
     PICO_CORE1_STACK_SIZE=0
-    FRANK_CPU_MHZ=504
+    FRANK_CPU_MHZ=${VIDEO_MHZ}
     FRANK_VREG=VREG_VOLTAGE_1_60
     FRANK_PSRAM_MHZ=66
     FRANK_FLASH_MHZ=66
@@ -102,7 +121,7 @@ target_link_libraries(frank-video
     pico_stdlib pico_multicore pico_sync hardware_clocks hardware_dma hardware_pio hardware_irq hardware_vreg
     hardware_watchdog hardware_xip_cache hardware_flash frank_video frank_audio frank_storage frank_input)
 
-# frank-sdk's linker script with a main stack of 14 KB (of its 32) and, where
+# frank-sdk's linker script with a main stack of 14 KB (of its 32; 10 where the SRAM is short) and, where
 # the HSTX sends the player's own lines, the SDK's line builder and its buffers
 # out of the SRAM: the pictures need it
 function(video_linker_script target)
@@ -115,8 +134,21 @@ function(video_linker_script target)
         string(REPLACE "${from}" "${to}" _ld "${_ld}")
         set(_ld "${_ld}" PARENT_SCOPE)
     endfunction()
-    _patch("LENGTH = 512k - 32k" "LENGTH = 512k - 14k")
-    _patch("ORIGIN = 0x20078000, LENGTH = 32k - 256" "ORIGIN = 0x2007C800, LENGTH = 14k - 256")
+    if(FRANK_BOARD MATCHES "^(NA|NB|FZ|FN|AF|Z0)$")
+        # Their SDIO and PIO USB take up to 14 KB more: a main stack of 10 KB
+        # (3.1 KB used at most), and what only the menus and core 0 use rarely
+        # goes to the PSRAM
+        _patch("LENGTH = 512k - 32k" "LENGTH = 512k - 10k")
+        _patch("ORIGIN = 0x20078000, LENGTH = 32k - 256" "ORIGIN = 0x2007D800, LENGTH = 10k - 256")
+        _patch("        __psram_bss_start__ = .;\n" "        __psram_bss_start__ = .;\n        *thumb.c.o(.bss.err*)\n        *palette.c.o(.bss.to_lin)\n        *fw_ui.c.o(.bss.wanted .bss.path*)\n        *sd_spi_fallback.c.o(.bss.crc16_table)\n")
+        _patch("        __psram_data_start__ = .;\n" "        __psram_data_start__ = .;\n        *player.c.o(.data.aes .data.ves)\n")
+        if(FRANK_HDMI_BACKEND STREQUAL "hstx")
+            _patch("        __psram_bss_start__ = .;\n" "        __psram_bss_start__ = .;\n        *frank_video.c.o(.bss.pal16 .bss.pal16_next .bss.pal12 .bss.pal12_next)\n")
+        endif()
+    else()
+        _patch("LENGTH = 512k - 32k" "LENGTH = 512k - 14k")
+        _patch("ORIGIN = 0x20078000, LENGTH = 32k - 256" "ORIGIN = 0x2007C800, LENGTH = 14k - 256")
+    endif()
     if(FRANK_HDMI_BACKEND STREQUAL "hstx")
         _patch("        *(.fini)\n" "        *(.fini)\n        *frank_video.c.o(.time_critical.on_line_built*)\n")
         _patch("        __psram_bss_start__ = .;\n" "        __psram_bss_start__ = .;\n        *frank_video.c.o(.bss.lines .bss.border_line .bss.black)\n")
@@ -160,12 +192,65 @@ function(video_hstx32)
     set_property(TARGET frank_video PROPERTY INTERFACE_SOURCES ${_all} ${_out})
 endfunction()
 
-frank_firmware(frank-video NAME frank-video_hdmi)
+# The composite drivers with vid.c's lines (vid_tv_line: samples, not palette
+# entries) for their own: copies in the build folder too
+function(video_tv)
+    get_target_property(_all frank_video INTERFACE_SOURCES)
+    if(FRANK_VIDEO_OUT STREQUAL "cvbs")
+        set(_dir ${FRANK_SDK_DIR}/drivers/video/cvbs)
+        set(_name cvbs.c)
+        set(_edit cvbs.c)
+    else()
+        set(_dir ${FRANK_SDK_DIR}/drivers/video/composite)
+        set(_name composite_tv.c)
+        set(_edit tv-software.c)        # (composite_tv.c includes it)
+    endif()
+    if(NOT "${_dir}/${_name}" IN_LIST _all)
+        message(FATAL_ERROR "frank-video: where is frank-sdk's ${_name}? (${_all})")
+    endif()
+    file(READ ${_dir}/${_edit} _c)
+    function(_patch from to)
+        string(FIND "${_c}" "${from}" _at)
+        if(_at LESS 0)
+            message(FATAL_ERROR "frank-video: frank-sdk's ${_edit} no longer has: ${from}")
+        endif()
+        string(REPLACE "${from}" "${to}" _c "${_c}")
+        set(_c "${_c}" PARENT_SCOPE)
+    endfunction()
+    if(FRANK_VIDEO_OUT STREQUAL "cvbs")
+        _patch("#include \"cvbs.h\"\n" "#include \"cvbs.h\"\n#include \"tv.h\"\n")
+        _patch("#define PIC_AT        202u" "#define PIC_AT        138u")
+        _patch("(CVBS_W * 2u)" "TV_W")
+        _patch("x < CVBS_W; x++) px[x] = v;" "x < PIC_LEN / 2u; x++) px[x] = v;")
+        _patch("    const uint8_t *row = NULL;\n" "    const uint8_t *row = NULL;\n    if (ln >= PIC_FIRST && vid_tv_line(2u * (ln - PIC_FIRST), false, out + PIC_AT)) return;\n")
+    else()
+        _patch("#include \"../pio_video_compat.h\"" "#include \"${FRANK_SDK_DIR}/drivers/video/pio_video_compat.h\"\n#include \"tv.h\"")
+        # (the field it calls the first has the lower lines on a set)
+        _patch("            if ((y >= 240) || (y < 0) || (input_buffer == NULL"
+               "            if (y >= 0 && y < 240 && vid_tv_line((uint32_t)(2 * y + !field), (li != 0) != (conv_color[li] == conv_colorINV[li]), (uint8_t *)lines_buf[lines_buf_inx] + 144)) {\n            } else if ((y >= 240) || (y < 0) || (input_buffer == NULL")
+        # Sync was half as deep again as it should be against the picture, and
+        # a set turned all of it down (measured on FRANK PGA rev A): blanking
+        # at 9 of the 63 steps for 15, black at 13, the burst 20 IRE
+        _patch("video_mode.LVL_C_MAX = 15;" "video_mode.LVL_C_MAX = 9;")
+        _patch("video_mode.LVL_BLACK += 2;" "video_mode.LVL_BLACK += 4;")
+        _patch("ampl = max_ampl * 0.5;" "ampl = 8;")
+        file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/tv/tv-software.c "${_c}")
+        file(READ ${_dir}/composite_tv.c _c)
+    endif()
+    set(_out ${CMAKE_CURRENT_BINARY_DIR}/tv/${_name})
+    file(WRITE ${_out} "${_c}")
+    list(REMOVE_ITEM _all ${_dir}/${_name})
+    set_property(TARGET frank_video PROPERTY INTERFACE_SOURCES ${_all} ${_out})
+endfunction()
+
+frank_firmware(frank-video NAME frank-video_${FRANK_VIDEO_OUT})
 video_linker_script(frank-video)
-if(FRANK_HDMI_BACKEND STREQUAL "hstx")
+if(VIDEO_TV)
+    video_tv()
+elseif(FRANK_HDMI_BACKEND STREQUAL "hstx")
     video_hstx32()
 endif()
 target_link_options(frank-video PRIVATE -Wl,-Map=frank-video.map -Wl,--no-enum-size-warning
     -Wl,--wrap=frank_reboot_clean)   # cfg.c: a restart asked for is no failed start
 
-message(STATUS "frank-video: ${FRANK_VERSION} for ${FRANK_BOARD}: console ${FRANK_CONSOLE}, USB host ${FRANK_USB_HOST}")
+message(STATUS "frank-video: ${FRANK_VERSION} for ${FRANK_BOARD}, ${FRANK_VIDEO_OUT}: console ${FRANK_CONSOLE}, USB host ${FRANK_USB_HOST}")

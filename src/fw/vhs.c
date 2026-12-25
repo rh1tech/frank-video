@@ -21,7 +21,6 @@
 #define SWITCH_H 9              /* lines */
 #define BAND_H 28
 #define BAND_TIME 200           /* refreshes it takes to climb */
-#define MOST_NOISE 360          /* words a row can take */
 
 static const uint32_t *weak;
 static uint32_t rnd = 0x2545F491, frame;
@@ -63,7 +62,7 @@ void HOT(vhs_row)(int at, int w, int h, vhs_row_t *r) {
     /* a triangle wave, 64 lines long, climbing */
     const uint32_t d = dice(), t = ((uint32_t)at + frame) & 63, wave = t < 32 ? t : 63 - t;
     int right = look.wobble ? (int)(wave * (uint32_t)look.wobble >> 6) + ((d & 7) == 0) : 0;
-    const uint32_t *noise = weak + ((d >> 3 & 0xFF) * (VHS_NOISE - MOST_NOISE) >> 8);
+    const uint32_t *noise = weak + ((d >> 3 & 0xFF) * (VHS_NOISE - VHS_ROW_NOISE) >> 8);
     r->drop_w = 0;
     const int left = h - at;                    /* lines to the bottom */
     const int in_band = at - (band_now * h >> 8);

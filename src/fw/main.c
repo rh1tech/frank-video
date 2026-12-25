@@ -23,7 +23,7 @@
 void _exit(int code) {
     printf("exit %d\n", code);
     stdio_flush();
-    frank_reboot_clean(false);
+    cfg_crash_reboot();     /* (clocks on trial: the safe ones next) */
     for (;;) {}
 }
 

@@ -10,7 +10,8 @@
   ],
   "psram": "required",
   "audio": [
-    "I2S"
+    "I2S",
+    "HDMI"
   ],
   "text": {
     "en": {
@@ -73,7 +74,7 @@
     {
       "id": "video",
       "title": "MPEG Video Player",
-      "description": "An MPEG-1 video player on pl_mpeg: 320x240 video with stereo sound, streamed from the SD card.",
+      "description": "An MPEG-1 video player: films up to 640x360 with stereo sound, streamed from the SD card, over HDMI or composite, with CRT and VHS effects.",
       "controls": "PS/2 or USB keyboard. Arrows: choose, Enter: play, Space: pause, Esc: back to the list.",
       "cover": "cover.png",
       "coverCredit": {
