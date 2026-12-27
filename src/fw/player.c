@@ -225,7 +225,7 @@ static void settle(void) {
 }
 
 bool player_halves(int w, int h) {
-#if FRANK_VIDEO_HDMI_LUT
+#if VID_PIO
     if (w > 384) return true;           /* no time for more in each line there */
 #endif
     return MPV_FRAME_SIZE((w + 15) / 16, (h + 15) / 16) > VID_ARENA;

@@ -34,7 +34,7 @@ Two boards have a television's picture too, in images of their own (NTSC colour)
 
 Their sound is the board's own; the Video CD modes are HDMI's only.
 
-M1 and Z0 make their HDMI with the PIO, which leaves less memory and time: 12-bit colour, and larger films at half their size. HDMI has been run on the M2 and the PB, and composite on both of its boards; the other images build, but nobody has tried them yet.
+M1 and Z0 make their HDMI with the PIO, which leaves less memory and time: 15-bit colour, and larger films at half their size. HDMI has been run on the M2, the PB and the Z0, and composite on both of its boards; the other images build, but nobody has tried them yet.
 
 ## Features
 
@@ -90,7 +90,7 @@ In the settings (F12), on the boards with HSTX (all but M1 and Z0) and on compos
 | A minute back, on | PgUp, PgDn | L1, R1 |
 | Volume | Up, Down | Up, Down |
 | Stop; a folder up | Esc | B |
-| Settings | F12 | Home |
+| Settings | F12 | Back or Home |
 
 The settings are kept in `/frank-video.ini`. DEL held at power-on brings back the default sound output and clocks.
 

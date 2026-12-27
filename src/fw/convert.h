@@ -1,6 +1,6 @@
 /*
  * frank-video — a scan line of a decoded picture (Y, Cb, Cr) into the
- * output's pixels, dithered: BGR555 for the HSTX, RGB444 for the PIO.
+ * output's pixels: BGR555, dithered, for the PIO; 8 bits a channel for the HSTX.
  *
  * Copyright (c) 2026 Mikhail Matveev <xtreme@rh1.tech>
  * SPDX-License-Identifier: GPL-3.0-or-later

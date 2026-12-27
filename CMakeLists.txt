@@ -39,11 +39,11 @@ if(NOT DEFINED FRANK_USB_HOST AND FRANK_BOARD MATCHES "^(M1|M2|OP|PB|NA|NB|TW|OL
 endif()
 
 # Lines of the player's own (Y, Cb, Cr turned to RGB): the HSTX, or on the
-# boards whose HDMI pins it does not reach the PIO by look-up (lut)
+# boards whose HDMI pins it does not reach the PIO (pio; frank-sdk's lut gives
+# no picture on Z0)
 if(NOT DEFINED FRANK_HDMI_BACKEND AND FRANK_BOARD MATCHES "^(M1|Z0)$")
-    set(FRANK_HDMI_BACKEND lut CACHE STRING "HDMI back-end: hstx or lut")
+    set(FRANK_HDMI_BACKEND pio CACHE STRING "HDMI back-end: hstx or pio")
 endif()
-set(FRANK_HDMI_LUT_DIRECT ON CACHE BOOL "RGB444 lines on the LUT")
 
 include(${FRANK_SDK_PATH}/cmake/board.cmake)
 
@@ -58,8 +58,8 @@ if(FRANK_VIDEO_OUT STREQUAL "cvbs" AND FRANK_BOARD STREQUAL "PB")
     set(VIDEO_MHZ 501)      # near a multiple of the samples' rate (frank-sdk's cvbs.c)
 elseif(FRANK_VIDEO_OUT STREQUAL "composite" AND FRANK_BOARD STREQUAL "M2")
     set(VIDEO_TV ON)
-elseif(NOT FRANK_VIDEO_OUT STREQUAL "hdmi" OR FRANK_HDMI_BACKEND MATCHES "^(murm|pio)$")
-    message(FATAL_ERROR "frank-video: the picture is HDMI on the HSTX or the LUT, composite on M2, or cvbs on PB")
+elseif(NOT FRANK_VIDEO_OUT STREQUAL "hdmi" OR FRANK_HDMI_BACKEND MATCHES "^(murm|lut)$")
+    message(FATAL_ERROR "frank-video: the picture is HDMI on the HSTX or the PIO, composite on M2, or cvbs on PB")
 endif()
 if(VIDEO_TV)
     set(FRANK_CPU_MHZ ${VIDEO_MHZ})     # (frank-sdk takes 315 for cvbs if none is set)
@@ -192,6 +192,56 @@ function(video_hstx32)
     set_property(TARGET frank_video PROPERTY INTERFACE_SOURCES ${_all} ${_out})
 endfunction()
 
+# The PIO's HDMI driver with vid.c's lines (vid_pio.h) in its 640x480 mode, for
+# lines of palette entries: a copy in the build folder too
+function(video_pio)
+    get_target_property(_all frank_video INTERFACE_SOURCES)
+    set(_dir ${FRANK_SDK_DIR}/drivers/video)
+    set(_src ${_all})
+    list(FILTER _src INCLUDE REGEX "pio/hdmi_pio\\.c$")
+    list(LENGTH _src _n)
+    if(NOT _n EQUAL 1)
+        message(FATAL_ERROR "frank-video: where is frank-sdk's hdmi_pio.c? (${_src})")
+    endif()
+    file(READ ${_src} _c)
+    function(_patch from to)
+        string(FIND "${_c}" "${from}" _at)
+        if(_at LESS 0)
+            message(FATAL_ERROR "frank-video: frank-sdk's hdmi_pio.c no longer has: ${from}")
+        endif()
+        string(REPLACE "${from}" "${to}" _c "${_c}")
+        set(_c "${_c}" PARENT_SCOPE)
+    endfunction()
+    _patch("#include \"../pio_video_compat.h\"" "#include \"${_dir}/pio_video_compat.h\"\n#include \"vid_pio.h\"\nstatic uint16_t vid_black_px;")
+    _patch("#include \"../hdmi_lane_order.h\"" "#include \"${_dir}/hdmi_lane_order.h\"")
+    _patch("        const uint8_t *src = row_cb ? row_cb(line) : NULL;\n" "        const uint8_t *src = NULL;\n")
+    _patch("            row = hf->ramp[line & 3];
+            if (src)
+                expand_line(hf->sym[line & 3], src, hf->pal);
+            else
+                fill_line(hf->sym[line & 3], hf->black);
+" "            const int k = vid_pio_line(line);
+            row = k < 0 ? NULL : hf->ramp[k];
+")
+    _patch("set_block(&b[3], row, ROW_PIXELS, ctrl_quiet);" "set_block(&b[3], row ? row : &vid_black_px, ROW_PIXELS, row ? ctrl_quiet : ctrl_quiet_fixed);")
+    _patch("static void __not_in_flash_func(expand_line)" "static void __attribute__((unused)) __not_in_flash_func(expand_line)")
+    string(APPEND _c "
+uint64_t vid_pio_lane(int channel, uint32_t level) { return ser_lane(bal_sym[level & 255], channel); }
+uint64_t vid_pio_symbol(uint32_t r, uint32_t g, uint32_t b) { return ser3(bal_sym[b & 255], bal_sym[g & 255], bal_sym[r & 255]); }
+/* black lines: the palette's first entry, which this mode does not use */
+uint64_t (*vid_pio_init(void))[VID_PIO_W] {
+    uint64_t *c = (uint64_t *)pal_tab;
+    c[0] = c[1] = hf->black;
+    vid_black_px = pal_idx;
+    return hf->sym;
+}
+")
+    set(_out ${CMAKE_CURRENT_BINARY_DIR}/hdmi_pio.c)
+    file(WRITE ${_out} "${_c}")
+    list(REMOVE_ITEM _all ${_src})
+    set_property(TARGET frank_video PROPERTY INTERFACE_SOURCES ${_all} ${_out})
+endfunction()
+
 # The composite drivers with vid.c's lines (vid_tv_line: samples, not palette
 # entries) for their own: copies in the build folder too
 function(video_tv)
@@ -249,6 +299,8 @@ if(VIDEO_TV)
     video_tv()
 elseif(FRANK_HDMI_BACKEND STREQUAL "hstx")
     video_hstx32()
+else()
+    video_pio()
 endif()
 target_link_options(frank-video PRIVATE -Wl,-Map=frank-video.map -Wl,--no-enum-size-warning
     -Wl,--wrap=frank_reboot_clean)   # cfg.c: a restart asked for is no failed start

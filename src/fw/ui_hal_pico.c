@@ -28,11 +28,7 @@ void ui_hal_wait_vblank(void) {
 void ui_hal_pace(void) {}
 void ui_hal_palette(const uint32_t *rgb) { vid_palette(rgb); }
 uint32_t ui_hal_quantize(uint32_t c) {
-#if FRANK_VIDEO_HDMI_LUT
-    return (c >> 4 & 0x0F0F0F) * 17;
-#else
-    return c;           /* the HSTX has all of it */
-#endif
+    return c;           /* the outputs have all of it */
 }
 
 void ui_hal_audio(const int16_t *s, int n) {   /* the menus are silent */
@@ -178,7 +174,7 @@ uint32_t ui_hal_buttons(void) {
     if (p & FRANK_PAD_SELECT) b |= UI_BTN_SELECT;
     if (p & FRANK_PAD_L1) b |= UI_BTN_L;
     if (p & FRANK_PAD_R1) b |= UI_BTN_R;
-    if (p & FRANK_PAD_HOME) b |= UI_BTN_MENU;
+    if (p & (FRANK_PAD_SELECT | FRANK_PAD_HOME)) b |= UI_BTN_MENU;   /* Back, as the hints say: many pads have no Home */
     /* the hints follow the device a button was last pressed on */
     static uint32_t pads_was, k_was;
     if (p & ~pads_was) last_dev = 1;

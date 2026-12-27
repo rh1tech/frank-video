@@ -26,6 +26,9 @@
 #include "hardware/structs/bus_ctrl.h"
 #include "hardware/structs/m33.h"
 #include "tv.h"
+#elif VID_PIO
+#include "hardware/structs/m33.h"
+#include "vid_pio.h"
 #endif
 
 #define HOT(f) __not_in_flash_func(f)
@@ -35,16 +38,12 @@ typedef uint32_t px_t;      /* a pixel is a word, 8 bits a channel (convert.h) *
 #elif VID_TV
 #define MAX_W TV_W
 #else
-#define MAX_W FRANK_VIDEO_MAX_W
-typedef uint16_t px_t;      /* 12-bit RGB */
+#define MAX_W VID_PIO_W
+typedef uint64_t px_t;      /* a pixel as the pins send it: its three TMDS symbols (vid_pio.h) */
 #endif
 
 uint8_t vid_arena[VID_ARENA] __attribute__((aligned(4)));
-#if VID_HSTX || VID_TV
 uint8_t vid_bar[VID_BAR_H][320] __attribute__((aligned(4)));
-#else
-uint8_t vid_bar[VID_BAR_H][320] __attribute__((aligned(4), section(".psram_bss.bar")));
-#endif
 void (*volatile vid_idle)(void);
 volatile uint32_t vid_vsyncs, vid_shown, vid_dropped;
 volatile int64_t vid_clock_off;
@@ -82,20 +81,20 @@ static uint32_t bar_c[16];
 static uint32_t slots_old;              /* those with another view's edges, a bit each */
 #if VID_HSTX
 #define SLOT_W (MAX_W + 16)     /* a tape's rows may end late */
+static px_t slots[4][SLOT_W] __attribute__((aligned(4)));
 #else
 #define SLOT_W MAX_W
-static px_t black_line[MAX_W] __attribute__((aligned(4)));
-static px_t rowbuf[MAX_W] __attribute__((aligned(4)));     /* SCALE_ANY: the row before it is stretched */
+#define ROW_W 384               /* the widest picture (player_halves) */
+static px_t (*slots)[SLOT_W];   /* the driver's */
+static px_t black_px;
+static px_t of_rg[1024], of_b[32];                      /* conv_row's 5 bits a channel to symbols */
+static uint16_t rowbuf[ROW_W] __attribute__((aligned(4)));
+static px_t rowsym[ROW_W];      /* SCALE_ANY: the row before it is stretched */
 #endif
-static px_t slots[4][SLOT_W] __attribute__((aligned(4)));
 
 static px_t pal[256], pal_next[256];
 static volatile bool pal_new;
-#if VID_HSTX
 static px_t bar_pal[16];
-#else
-static uint32_t bar_pairs[256];
-#endif
 #endif
 static volatile bool smooth = true;
 static volatile bool menus, blank = true, bar_on;
@@ -537,87 +536,98 @@ bool HOT(vid_tv_line)(uint32_t L, bool neg, tv_out_t *out) {
     return some;
 }
 #else
-static void HOT(bar_line)(uint32_t row, uint16_t *out, int w) {
-    const uint8_t *s = vid_bar[row];
-    uint32_t *d = (uint32_t *)(out + (w - 640) / 2);
-    for (int i = 0; i < 320; i += 4, d += 4) {
-        const uint32_t a = bar_pairs[s[i]], b = bar_pairs[s[i + 1]], c = bar_pairs[s[i + 2]], e = bar_pairs[s[i + 3]];
-        d[0] = a, d[1] = b, d[2] = c, d[3] = e;
-    }
+static inline void clear(px_t *d, int n) {
+    for (; n > 0; n--) *d++ = black_px;
 }
 /* the counter, its dots `z` pixels wide, right at `right` */
-static void HOT(text_line)(uint32_t row, uint16_t *out, int right, int z) {
-    uint16_t *d = out + right - text_w * z;
+static void HOT(text_line)(uint32_t row, px_t *out, int right, int z) {
+    px_t *d = out + right - text_w * z;
     const uint8_t *b = text_bits[row];
     for (int i = 0; i < text_w; i++) {
-        const uint16_t c = b[i >> 3] & (0x80 >> (i & 7)) ? 0x7FFF : 0;
+        const px_t c = b[i >> 3] & (0x80 >> (i & 7)) ? of_rg[1023] | of_b[31] : black_px;
         for (int k = 0; k < z; k++) *d++ = c;
     }
 }
+static uint32_t slot;
+static px_t *HOT(next_slot)(void) {
+    slot = (slot + 1) & 3;
+    px_t *const d = slots[slot];
+    if (slots_old >> slot & 1) {
+        slots_old &= ~(1u << slot);
+        clear(d, view.x), clear(d + view.x + view.w, SLOT_W - view.x - view.w);
+    }
+    return d;
+}
+static inline px_t symbol(uint32_t p) { return of_rg[p & 1023] | of_b[p >> 10 & 31]; }
 
-/* the pixels of screen line L; *two: each is shown twice */
-static const uint16_t *HOT(line_of)(uint32_t L, bool *two) {
-    static uint32_t slot;
+/* screen line L: its place in slots; -1: black. A line shown again is not made
+ * again. (Three are in use at most: the one sent, the next, and this one.) */
+static int HOT(line_of)(uint32_t L) {
     static int built = -1;                  /* the picture row in slots[slot] */
     const view_t *v = &view;
-    *two = false;
     if (menus) {
-        uint32_t *d = (uint32_t *)slots[L & 3];
-        const int out_w = v->out_w ? v->out_w : 640;
-        const int y = (int)L - ((v->out_h ? v->out_h : 480) - 480) / 2;
-        if (blank || (unsigned)y >= 480) return black_line;
-        d += (out_w - 640) / 4;
-        const uint32_t *s = (const uint32_t *)(vid_arena + y * 640);
-        for (int i = 0; i < 160; i++, d += 2) {
+        if (blank || L >= 480) return -1;
+        px_t *d = next_slot();
+        slots_old |= 1u << slot;
+        const uint32_t *s = (const uint32_t *)(vid_arena + L * 640);
+        for (int i = 0; i < 160; i++, d += 4) {
             const uint32_t p = s[i];
-            d[0] = pal[p & 255] | (uint32_t)pal[p >> 8 & 255] << 16;
-            d[1] = pal[p >> 16 & 255] | (uint32_t)pal[p >> 24] << 16;
+            const px_t a = pal[p & 255], b = pal[p >> 8 & 255], c = pal[p >> 16 & 255], e = pal[p >> 24];
+            d[0] = a, d[1] = b, d[2] = c, d[3] = e;
         }
-        return slots[L & 3];
+        return (int)slot;
     }
     if (L == 0) built = -1;
-    if (blank || !have_frame) return black_line;
-    if (bar_on) {
-        const int b = (int)L - (v->out_h - VID_BAR_H - 16);
-        if ((unsigned)b < VID_BAR_H) {
-            slot = (slot + 1) & 3;
-            built = -1;
-            for (int i = 0; i < (v->out_w - 640) / 4; i++) ((volatile uint32_t *)slots[slot])[i] = 0;
-            for (int i = (v->out_w + 640) / 4; i < v->out_w / 2; i++) ((volatile uint32_t *)slots[slot])[i] = 0;
-            bar_line((uint32_t)b, slots[slot], v->out_w);
-            const int r = v->scale == SCALE_ANY ? (int)((uint32_t)((int)L - v->y) * v->ystep >> 16) : v->scale == SCALE_2 ? ((int)L - v->y) >> 1 : (int)L - v->y;
-            if (r >= 0) beam_row = v->sy + r + 1;
-            return slots[slot];
-        }
-    }
+    if (blank || !have_frame) return -1;
     const int at = (int)L - v->y;
-    if ((unsigned)at >= (unsigned)v->h) {
-        if (at >= v->h) beam_row = 1 << 16;
-        return black_line;
-    }
+    const bool in = (unsigned)at < (unsigned)v->h;
     const int r = v->sy + (v->scale == SCALE_2 ? at >> 1 : v->scale == SCALE_1 ? at : (int)((uint32_t)at * v->ystep >> 16));
-    *two = v->scale == SCALE_2;
-    if (r == built) return slots[slot];
-    built = r;
-    slot = (slot + 1) & 3;
-    const int st = shown_stride, sx = v->sx;
-    const uint8_t *y = shown_f.y + r * st + sx;
-    const int c = (r >> 1) * (st >> 1) + (sx >> 1);
-    if (v->scale == SCALE_ANY) {
-        conv_row(y, shown_f.cb + c, shown_f.cr + c, v->sw, (uint32_t)r, rowbuf);
-        uint32_t *d = (uint32_t *)(slots[slot] + v->x);
-        const uint16_t *m = xmap;
-        for (int i = 0; i < v->w; i += 4, m += 4, d += 2) {
-            d[0] = rowbuf[m[0]] | (uint32_t)rowbuf[m[1]] << 16;
-            d[1] = rowbuf[m[2]] | (uint32_t)rowbuf[m[3]] << 16;
-        }
-    } else conv_row(y, shown_f.cb + c, shown_f.cr + c, v->sw, (uint32_t)r, slots[slot] + v->x);
-    beam_row = r + 1;                       /* read, down to this one */
-    if (text_on) {
-        const uint32_t t = (L - 16) >> 1;
-        if (t < 8) text_line(t, slots[slot], v->scale == SCALE_2 ? v->out_w / 2 - 8 : v->out_w - 16, v->scale == SCALE_2 ? 1 : 2);
+    const int b = (int)L - (v->out_h - VID_BAR_H - 16);
+    if (bar_on && (unsigned)b < VID_BAR_H) {
+        px_t *d = next_slot();
+        slots_old |= 1u << slot;
+        built = -1;
+        const uint8_t *s = vid_bar[b];
+        for (int i = 0; i < 320; i++, d += 2) d[0] = bar_pal[s[i] >> 4], d[1] = bar_pal[s[i] & 15];
+        if (at >= 0) beam_row = in ? r + 1 : 1 << 16;
+        return (int)slot;
     }
-    return slots[slot];
+    if (!in) {
+        if (at >= v->h) beam_row = 1 << 16;
+        return -1;
+    }
+    if (r == built) return (int)slot;
+    built = r;
+    px_t *const line = next_slot(), *d = line + v->x;
+    const int st = shown_stride, c = (r >> 1) * (st >> 1) + (v->sx >> 1), n = v->sw;
+    conv_row(shown_f.y + r * st + v->sx, shown_f.cb + c, shown_f.cr + c, n, (uint32_t)r, rowbuf);
+    beam_row = r + 1;                       /* read, down to this one */
+    const uint32_t *s = (const uint32_t *)rowbuf, *const end = s + n / 2;
+    if (v->scale == SCALE_2)
+        for (; s < end; d += 4) {
+            const uint32_t p = *s++;
+            const px_t e = symbol(p), f = symbol(p >> 16);
+            d[0] = e, d[1] = e, d[2] = f, d[3] = f;
+        }
+    else {
+        const bool any = v->scale == SCALE_ANY;
+        for (px_t *o = any ? rowsym : d; s < end; o += 2) {
+            const uint32_t p = *s++;
+            const px_t e = symbol(p), f = symbol(p >> 16);
+            o[0] = e, o[1] = f;
+        }
+        const uint16_t *m = xmap;
+        if (any)
+            for (int i = 0; i < v->w; i += 4, m += 4, d += 4) {
+                const px_t e = rowsym[m[0]], f = rowsym[m[1]], g = rowsym[m[2]], h = rowsym[m[3]];
+                d[0] = e, d[1] = f, d[2] = g, d[3] = h;
+            }
+    }
+    if (text_on && L - 16 < 16) {
+        text_line((L - 16) >> 1, line, v->out_w - 16, 2);
+        slots_old |= 1u << slot;
+    }
+    return (int)slot;
 }
 
 #endif
@@ -634,17 +644,21 @@ static void HOT(on_line)(uint32_t L, psxv_line_t *ln) {
     line_sum += dt >> 4, line_n++;
     ln->mode = PSXV_LINE_NATIVE;            /* (32-bit pixels: CMakeLists.txt, video_hstx32) */
 }
-#elif !VID_TV
-#define BITS 4
-static void HOT(on_line)(uint32_t row, uint32_t sub, frank_line_t *ln) {
-    (void)sub;
-    bool two;
-    ln->px = line_of(row, &two);
-    ln->pal = ln->pal_odd = NULL;
-    ln->fmt = FRANK_PX_RGB444;
-    ln->xscale = two ? 2 : 1;
-    ln->w = (uint16_t)(two ? view.out_w / 2 : view.out_w);
-    ln->flags = ln->pal_n = ln->mask = 0;
+#elif VID_PIO
+/* how long the lines take (the console's "lines") */
+static volatile uint32_t line_most, line_most_at, line_sum, line_n;
+int HOT(vid_pio_line)(uint32_t L) {
+    const uint32_t t0 = m33_hw->dwt_cyccnt;
+    const int k = line_of(L);
+    const uint32_t dt = m33_hw->dwt_cyccnt - t0;
+    if (dt > line_most) line_most = dt, line_most_at = L;
+    line_sum += dt >> 4, line_n++;
+    return k;
+}
+/* the driver's memory for its 640x480 mode (27 KB) */
+void *frank_video_hires_memory(size_t n) {
+    static uint8_t mem[27168] __attribute__((aligned(16)));
+    return n <= sizeof mem ? mem : NULL;
 }
 #endif
 
@@ -662,7 +676,7 @@ static px_t pack(uint32_t c) {
 #if VID_HSTX
     return PX32(c >> 16 & 255, c >> 8 & 255, c & 255);
 #else
-    return (uint16_t)((c >> 12 & 0xF00) | (c >> 8 & 0xF0) | (c >> 4 & 15));
+    return vid_pio_symbol(c >> 16 & 255, c >> 8 & 255, c & 255);
 #endif
 }
 void vid_palette(const uint32_t *rgb) {
@@ -671,11 +685,7 @@ void vid_palette(const uint32_t *rgb) {
     pal_new = true;
 }
 void vid_bar_palette(const uint32_t rgb[16]) {
-#if VID_HSTX
     for (int i = 0; i < 16; i++) bar_pal[i] = pack(rgb[i]);
-#else
-    for (int i = 0; i < 256; i++) bar_pairs[i] = pack(rgb[i >> 4]) | (uint32_t)pack(rgb[i & 15]) << 16;
-#endif
 }
 #endif
 void vid_bar_show(bool on) { bar_on = on; }
@@ -702,7 +712,7 @@ void vid_colours(int brightness, int contrast, int colour) {
         vhs_init(noise, &look.vhs);
     }
 #else
-    conv_init(BITS, brightness, contrast, colour);
+    conv_init(5, brightness, contrast, colour);
 #endif
 }
 void vid_smooth(bool on) { smooth = on; }
@@ -764,10 +774,6 @@ static void set_mode(int m) {
 static void take_view(const view_t *v) {
     while (view_new) tight_loop_contents();
     view_next = *v;
-#if !VID_HSTX
-    frank_window_t w = {.w = (int16_t)v->out_w, .h = (int16_t)v->out_h, .yscale = 1};
-    frank_video_set_window(&w);
-#endif
     __dmb();
     view_new = true;
     const uint32_t n = vid_vsyncs;
@@ -817,7 +823,7 @@ void vid_view(const vid_view_t *in) {
         const int cw = v.out_w / z, ch = v.out_h / z;   /* the screen in picture pixels */
         v.sw = w < cw ? w : cw, v.sh = h < ch ? h : ch;
         v.x = ((cw - v.sw) / 2) & ~1;                   /* in the slot's pixels */
-#if VID_HSTX
+#if !VID_TV
         v.x *= z;                                       /* (the screen's) */
 #endif
         v.h = v.sh * z;
@@ -875,27 +881,7 @@ void vid_wait_vsync(void) {
 
 /* ---- the start ---- */
 
-#if FRANK_VIDEO_HDMI_LUT
-/* the LUT's lines are built by the CPU, ahead of the beam: from a timer's
- * interrupt, as core 1's own work has steps longer than a line */
-static uint pump_alarm;
-static void HOT(pump_irq)(void) {
-    timer_hw->intr = 1u << pump_alarm;
-    while (frank_video_pump()) {}
-    timer_hw->alarm[pump_alarm] = timer_hw->timerawl + 12;
-}
-static void pump_start(void) {
-    pump_alarm = (uint)hardware_alarm_claim_unused(true);
-    const uint irq = TIMER_ALARM_IRQ_NUM(timer_hw, pump_alarm);
-    irq_set_exclusive_handler(irq, pump_irq);
-    irq_set_priority(irq, PICO_LOWEST_IRQ_PRIORITY);
-    hw_set_bits(&timer_hw->inte, 1u << pump_alarm);
-    irq_set_enabled(irq, true);
-    timer_hw->alarm[pump_alarm] = timer_hw->timerawl + 12;
-}
-#endif
-
-#if VID_TV
+#if VID_TV || VID_PIO
 static void cmd_lines(const char *a) {
     (void)a;
     const uint32_t mhz = clock_get_hz(clk_sys) / 1000000, n = line_n;
@@ -924,18 +910,13 @@ static void cmd_lines(const char *a) {
 #endif
 
 static void HOT(core1_main)(void) {
-#if VID_HSTX || VID_TV
     m33_hw->demcr |= M33_DEMCR_TRCENA_BITS;
     m33_hw->dwt_ctrl |= M33_DWT_CTRL_CYCCNTENA_BITS;
-#endif
     frank_video_start();
 #if VID_HSTX || VID_TV
     /* a line has its time, the decoder on the other core has not: this core
      * first where both want the same bank */
     hw_set_bits(&bus_ctrl_hw->priority, BUSCTRL_BUS_PRIORITY_PROC1_BITS);
-#endif
-#if FRANK_VIDEO_HDMI_LUT
-    pump_start();
 #endif
     for (;;) {
         void (*const f)(void) = vid_idle;
@@ -954,17 +935,22 @@ void vid_init(void) {
 #endif
     vid_colours(0, 10, 10);
     frank_video_init();
+#if VID_PIO
+    if (!frank_video_set_mode(VID_PIO_W, 480)) panic("no 640x480");
+    slots = vid_pio_init();
+    black_px = vid_pio_symbol(0, 0, 0);
+    for (uint32_t i = 0; i < 1024; i++) of_rg[i] = vid_pio_lane(2, (i & 31) * 255 / 31) | vid_pio_lane(1, (i >> 5) * 255 / 31);
+    for (uint32_t i = 0; i < 32; i++) of_b[i] = vid_pio_lane(0, i * 255 / 31);
+    for (int i = 0; i < 256; i++) pal[i] = black_px;
+    slots_old = 15;
+#endif
     frank_video_set_vsync_callback(on_vsync);
 #if VID_HSTX
     psxv_set_line_callback(on_line);        /* its own lines: 24-bit colour (the SDK's line builder has 12) */
-#elif !VID_TV
-    if (!frank_video_set_line_callback(on_line)) printf("video: %s takes no lines\n", frank_video_backend());
 #endif
     view = (view_t){.out_w = 640, .out_h = 480};
     menus = true;
-#if VID_HSTX || VID_TV
     frank_console_add("lines", cmd_lines, "how long the picture's lines take to make");
-#endif
     frank_launch_core1(core1_main);
     vid_wait_vsync();
 }

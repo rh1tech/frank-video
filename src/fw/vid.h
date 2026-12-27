@@ -13,17 +13,19 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "pico.h"               /* the board: FRANK_VIDEO_HDMI_BACKEND_HSTX, or files disagree on the output */
 #include "frank/video.h"
 #include "mpv.h"
 #include "vhs.h"
 
 /* the outputs: VID_TV (CMakeLists.txt), a television's composite (tv.h);
  * the HSTX; or else HDMI by the PIO */
-#define VID_HSTX (FRANK_VIDEO_HDMI_BACKEND_HSTX && !FRANK_VIDEO_HDMI_LUT && !VID_TV)
+#define VID_HSTX (FRANK_VIDEO_HDMI_BACKEND_HSTX && !VID_TV)
+#define VID_PIO (!VID_HSTX && !VID_TV)
 
 /* The pictures' memory: three of 320x240, one of 640x360 (368 rows), or the
  * menus' screen */
-#if FRANK_VIDEO_HDMI_LUT        /* (its own tables take 64 KB) */
+#if VID_PIO                     /* (its lines and tables take 45 KB) */
 #define VID_ARENA (640 * 480)
 #else
 #define VID_ARENA MPV_FRAME_SIZE(40, 23)

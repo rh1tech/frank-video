@@ -145,7 +145,7 @@ static void read_info(int i) {
     if (m.audio_rate) snprintf(info.fact[k++], 64, "%s sound, %s kHz, %d kb/s", m.audio_channels > 1 ? "Stereo" : "Mono", m.audio_rate == 44100 ? "44.1" : m.audio_rate == 32000 ? "32" : "48", m.audio_kbps);
     else snprintf(info.fact[k++], 64, "No sound");
     if (player_halves(m.w, m.h))
-#if FRANK_VIDEO_HDMI_LUT
+#if VID_PIO
         snprintf(info.warn, sizeof info.warn, "Wider than 384: shown at half its size on this board.");
 #else
         snprintf(info.warn, sizeof info.warn, "Larger than 640 \xC3\x97 360: shown at half its size, and not every picture.");
